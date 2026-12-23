@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raskell - editors</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <span class="brand"><img src="logo.jpg" alt=""><b>Raskell</b></span>
+  <a href="index.html">Overview</a>
+  <a href="language.html">Language</a>
+  <a href="toolchain.html">Toolchain</a>
+  <a href="benchmarks.html">Benchmarks</a>
+  <a class="active" href="editors.html">Editors</a>
+</nav>
+
+<header>
+  <div>
+    <h1>Editors</h1>
+    <p>Highlighting and live diagnostics from the Raskell language server.</p>
+  </div>
+</header>
+
+<main>
+
+<section>
+  <p>
+    <span class="pill">VSCode</span>
+    <span class="pill">Neovim</span>
+    <span class="pill">LazyVim</span>
+    <span class="pill">Vim</span>
+    <span class="pill">Helix</span>
+  </p>
+  <p>All editors talk to <code>raskell lsp</code>, which speaks JSON-RPC over stdio
+  and provides diagnostics, hover, completion, go-to-definition, rename and
+  document formatting.</p>
+</section>
+
+<section>
+  <h2>VSCode</h2>
+  <p>Link the extension folder and reload:</p>
+<pre><code>ln -s "$(pwd)/editors/vscode" ~/.vscode/extensions/raskell</code></pre>
+  <p>Settings: <code>raskell.executablePath</code> (default <code>raskell</code>).
+  Command: <em>Raskell: Restart Language Server</em>. Dependency-free client.</p>
+</section>
+
+<section>
+  <h2>Neovim / LazyVim</h2>
+<pre><code><span class="com"># plain Neovim: copy editors/nvim/lua/raskell.lua into your config</span>
+require('raskell')
+
+<span class="com"># LazyVim: copy editors/nvim/lazyvim/raskell.lua to ~/.config/nvim/lua/plugins/</span></code></pre>
+  <p>Registers the <code>.rhs</code>/<code>.rk</code> filetype and starts the LSP
+  via <code>vim.lsp.config</code> (0.11+), <code>vim.lsp.start</code> or
+  <code>lspconfig</code>.</p>
+</section>
+
+<section>
+  <h2>Vim</h2>
+<pre><code>Plug 'yourname/raskell', {'rtp': 'editors/vim'}</code></pre>
+  <p>Syntax highlighting, quickfix via <code>:make</code> (understands
+  <code>error: line N:</code> output) and <code>:RaskellCheck</code>.</p>
+</section>
+
+<section>
+  <h2>Helix</h2>
+  <p>Copy <code>editors/helix/languages.toml</code> into
+  <code>~/.config/helix/</code>; it attaches <code>raskell lsp</code> to
+  <code>.rhs</code>/<code>.rk</code> files.</p>
+</section>
+
+<section>
+  <h2>Status</h2>
+  <p>Raskell is a working alpha: the compiler, VM, JIT, assembler, linker, type
+  and effect checker, LSP, package system and web IDE all run real programs and
+  are covered by a golden test suite. Type checking is gradual and forgiving,
+  the C/ASM backends are early, and source spans in type errors are still on the
+  roadmap.</p>
+</section>
+
+</main>
+
+<footer>
+  MIT licensed. Built in Haskell. Source: <a href="https://github.com/gnomegnomeII/raskell">github.com/gnomegnomeII/raskell</a>
+</footer>
+
+</body>
+</html>

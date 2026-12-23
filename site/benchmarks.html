@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raskell - benchmarks</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <span class="brand"><img src="logo.jpg" alt=""><b>Raskell</b></span>
+  <a href="index.html">Overview</a>
+  <a href="language.html">Language</a>
+  <a href="toolchain.html">Toolchain</a>
+  <a class="active" href="benchmarks.html">Benchmarks</a>
+  <a href="editors.html">Editors</a>
+</nav>
+
+<header>
+  <div>
+    <h1>Benchmarks</h1>
+    <p>Measured, not estimated. Termux/aarch64 Android, <code>ghc -O2</code>.</p>
+  </div>
+</header>
+
+<main>
+
+<section>
+  <h2>Language workloads</h2>
+  <table>
+    <tr><th>Workload</th><th>Time</th></tr>
+    <tr><td><code>fib 25</code> (naive recursion)</td><td>~0.10 s</td></tr>
+    <tr><td>20k list: comprehension, map, reduce</td><td>~0.03 s</td></tr>
+    <tr><td>20k method calls on a mutable object</td><td>~0.03 s</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Optimizations that paid off</h2>
+  <table>
+    <tr><th>Change</th><th>Result</th></tr>
+    <tr><td>List loops walk head/tail instead of indexing</td><td><b>100x</b> (3.4 s to 0.03 s)</td></tr>
+    <tr><td>JIT (clang + dlopen) on hot integer functions</td><td><b>13x</b> on a 2M-iteration loop (3.6 s to 0.27 s)</td></tr>
+    <tr><td>Arena allocator (bump pointer) vs region allocator</td><td><b>5.2x</b> (34.3M vs 6.4M allocs/s)</td></tr>
+    <tr><td>Superinstruction fusion</td><td><b>~14%</b> (3.6 s to 3.1 s)</td></tr>
+    <tr><td>Register allocation in the register IR</td><td>fib: 15 virtual to <b>5 physical</b> registers</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Runtime primitives</h2>
+  <table>
+    <tr><th>Primitive</th><th>Throughput</th></tr>
+    <tr><td>Slim arena allocation</td><td>34.26 M ops/s</td></tr>
+    <tr><td>Region allocation (old)</td><td>6.39 M ops/s</td></tr>
+    <tr><td>Array stack push/pop</td><td>14.42 M ops/s</td></tr>
+    <tr><td>List stack push/pop</td><td>13.59 M ops/s</td></tr>
+  </table>
+  <p>Harness: <code>bench/RuntimeBench.hs</code>. Reproduce with
+  <code>ghc -O2 -isrc -o bench/runtime-bench bench/RuntimeBench.hs -lssl -lcrypto -lsqlite3</code>.</p>
+</section>
+
+<section>
+  <p class="next">Next: <a href="editors.html">editor support</a> &rarr;</p>
+</section>
+
+</main>
+
+<footer>
+  MIT licensed. Built in Haskell. Source: <a href="https://github.com/gnomegnomeII/raskell">github.com/gnomegnomeII/raskell</a>
+</footer>
+
+</body>
+</html>

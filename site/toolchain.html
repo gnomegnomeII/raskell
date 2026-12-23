@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raskell - toolchain</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <span class="brand"><img src="logo.jpg" alt=""><b>Raskell</b></span>
+  <a href="index.html">Overview</a>
+  <a href="language.html">Language</a>
+  <a class="active" href="toolchain.html">Toolchain</a>
+  <a href="benchmarks.html">Benchmarks</a>
+  <a href="editors.html">Editors</a>
+</nav>
+
+<header>
+  <div>
+    <h1>Toolchain</h1>
+    <p>One CLI for build, run, test, lint, format, language server and web IDE.</p>
+  </div>
+</header>
+
+<main>
+
+<section>
+  <h2>Build and run</h2>
+<pre><code><span class="com"># build (needs GHC 9.6+ and OpenSSL dev headers)</span>
+ghc -O2 -isrc -o raskell-bin src/Main/Main.hs -lssl -lcrypto -lsqlite3
+
+<span class="com"># run</span>
+./raskell-bin examples/test2.rhs
+./raskell-bin --repl</code></pre>
+</section>
+
+<section>
+  <h2>Commands</h2>
+  <table>
+    <tr><th>Command</th><th>Does</th></tr>
+    <tr><td><b>raskell file.rhs</b></td><td>run a program (<code>.rk</code> works too)</td></tr>
+    <tr><td><b>--repl</b></td><td>interactive session</td></tr>
+    <tr><td><b>--ast / --hir</b></td><td>dump the syntax tree / HIR</td></tr>
+    <tr><td><b>--typecheck</b></td><td>type and effect check only</td></tr>
+    <tr><td><b>--ghc / --lir / --c / --asm</b></td><td>emit Haskell, LIR, C or x86-64 assembly</td></tr>
+    <tr><td><b>--bc / --dump</b></td><td>print bytecode</td></tr>
+    <tr><td><b>--regs</b></td><td>register IR (three-address form)</td></tr>
+    <tr><td><b>--verify</b></td><td>run the bytecode verifier</td></tr>
+    <tr><td><b>--tokens</b></td><td>lexer dump</td></tr>
+    <tr><td><b>stats / lint</b></td><td>AST statistics / static checks</td></tr>
+    <tr><td><b>build app.rhs</b></td><td>produce <code>app.ro</code></td></tr>
+    <tr><td><b>--link a.ro b.ro</b></td><td>link objects into <code>a.exe</code></td></tr>
+    <tr><td><b>--exe app.rhs</b></td><td>native ELF binary (AOT-bundled VM)</td></tr>
+    <tr><td><b>--jit</b></td><td>enable the JIT</td></tr>
+    <tr><td><b>web</b></td><td>browser IDE on 127.0.0.1:8080</td></tr>
+    <tr><td><b>lsp</b></td><td>language server over stdio</td></tr>
+    <tr><td><b>serve [port]</b></td><td>distributed compute node (default 7070)</td></tr>
+    <tr><td><b>init [dir] [name]</b></td><td>new project with a <code>raskell.rhspkg</code> manifest</td></tr>
+    <tr><td><b>run / check</b></td><td>run / type-check the current project</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>File types</h2>
+  <p><code>.rhs</code> and <code>.rk</code> sources &middot; <code>.ro</code> objects &middot;
+  <code>.exe</code> linked images &middot; <code>.rhspkg</code> manifests &middot;
+  <code>.rasm</code> VM assembly &middot; <code>.native</code> native binaries.</p>
+</section>
+
+<section>
+  <p class="next">Next: <a href="benchmarks.html">benchmarks</a> &rarr;</p>
+</section>
+
+</main>
+
+<footer>
+  MIT licensed. Built in Haskell. Source: <a href="https://github.com/gnomegnomeII/raskell">github.com/gnomegnomeII/raskell</a>
+</footer>
+
+</body>
+</html>
