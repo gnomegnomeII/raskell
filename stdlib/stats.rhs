@@ -1,0 +1,81 @@
+module Stats
+
+# Data-analytics helpers, in the spirit of R's summary functions.
+
+mean xs = sum xs / length xs
+
+variance xs =
+  n = length xs
+  if n < 2 then 0.0 else sum [(x - mean xs) * (x - mean xs) | x <- xs] / (n - 1)
+
+sd xs = sqrt (variance xs)
+
+quantile p xs =
+  sorted = sort xs
+  n = length sorted
+  if n == 0 then 0
+  else
+    idx = p * (n - 1)
+    lo = floor idx
+    hi = ceil idx
+    frac = idx - lo
+    sorted[lo] * (1 - frac) + sorted[hi] * frac
+
+medianOf xs = quantile 0.5 xs
+
+minOf xs = min_list xs
+maxOf xs = max_list xs
+
+rangeOf xs = [minOf xs, maxOf xs]
+
+covariance xs ys =
+  n = length xs
+  mx = mean xs
+  my = mean ys
+  sum [(x - mx) * (y - my) | [x, y] <- zip xs ys] / (n - 1)
+
+correlation xs ys = covariance xs ys / (sd xs * sd ys)
+
+linreg xs ys =
+  slope = covariance xs ys / variance xs
+  intercept = mean ys - slope * mean xs
+  {"slope" => slope, "intercept" => intercept}
+
+zscore xs =
+  m = mean xs
+  s = sd xs
+  if s == 0 then [0.0 | _ <- xs] else [(x - m) / s | x <- xs]
+
+normalize01 xs =
+  lo = minOf xs
+  hi = maxOf xs
+  if hi == lo then [0.0 | _ <- xs] else [(x - lo) / (hi - lo) | x <- xs]
+
+movingAvg k xs =
+  if length xs < k then [] else [mean (take k xs)] ++ movingAvg k (drop 1 xs)
+
+histogram bins xs =
+  lo = minOf xs
+  hi = maxOf xs
+  width = if hi == lo then 1.0 else (hi - lo) / bins
+  counts = [0 | _ <- 0..bins - 1]
+  final = foldl { |acc, x| bump acc (floor ((x - lo) / width)) bins } counts xs
+  {"bins" => bins, "lo" => lo, "width" => width, "counts" => final}
+
+bump counts i bins = [[if j == clampIndex i bins then c + 1 else c | [j, c] <- zip (0..length counts - 1) counts]]
+
+clampIndex i bins = if i < 0 then 0 else if i >= bins then bins - 1 else i
+
+summarize xs = {
+  "n" => length xs,
+  "min" => minOf xs,
+  "max" => maxOf xs,
+  "mean" => mean xs,
+  "median" => medianOf xs,
+  "sd" => sd xs
+}
+
+tableOf xs =
+  dict_from [[x, count xs x] | x <- uniq xs]
+
+mode xs = head (max_by { |kv| kv[1] } (tableOf xs).to_a())[0]

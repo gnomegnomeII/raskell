@@ -1508,18 +1508,19 @@ parsePowL cmd = do
 
 parseAppL :: Bool -> Parser Expr
 parseAppL cmd = do
+  fTok <- peekTok
   f <- parsePostfixExpr
-  argsLoop f []
+  argsLoop (tLine fTok) f []
   where
-    argsLoop f acc = do
-      canArg <- canStartAppArg (not (null acc))
+    argsLoop startLine f acc = do
+      canArg <- canStartArgSameLine startLine (not (null acc))
       if canArg
         then do
           tightParen <- isTightParen
           if tightParen
             then do
               args <- parseParenArgs
-              argsLoop (ECall f (reverse acc ++ args)) []
+              argsLoop startLine (ECall f (reverse acc ++ args)) []
             else do
               arg <- parsePostfixExpr
               hasComma <- if cmd && isCallableForm f
@@ -1529,8 +1530,8 @@ parseAppL cmd = do
                 then do
                   skipNL
                   arg2 <- parsePostfixExpr
-                  argsLoop f (arg2 : arg : acc)
-                else argsLoop f (arg : acc)
+                  argsLoop startLine f (arg2 : arg : acc)
+                else argsLoop startLine f (arg : acc)
         else do
           let built = if null acc then f else ECall f (reverse acc)
           trailingBlock built
@@ -1552,6 +1553,13 @@ trailingBlock e = do
         Just b -> return (ECall e [b])
         Nothing -> return e
     else return e
+
+canStartArgSameLine :: Int -> Bool -> Parser Bool
+canStartArgSameLine startLine seenArg = do
+  t <- peekTok
+  if tLine t > startLine
+    then return False
+    else canStartAppArg seenArg
 
 canStartAppArg :: Bool -> Parser Bool
 canStartAppArg seenArg = do

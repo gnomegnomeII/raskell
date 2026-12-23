@@ -1,0 +1,14 @@
+import ../stdlib/stats
+
+xs = [2, 4, 4, 4, 5, 5, 7, 9]
+puts (mean xs)
+puts (round (sd xs))
+puts (medianOf xs)
+puts (quantile 0.25 xs)
+puts (mode xs)
+puts (summarize xs)
+puts (correlation [1, 2, 3, 4] [2, 4, 6, 8])
+puts (linreg [1, 2, 3, 4] [2, 4, 6, 8])
+puts (zscore [1, 2, 3])
+puts (normalize01 [10, 20, 30])
+puts (movingAvg 2 [1, 2, 3, 4])

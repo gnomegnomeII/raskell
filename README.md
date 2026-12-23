@@ -1,5 +1,7 @@
 # Raskell
 
+<img src="site/logo.jpg" alt="Raskell logo" width="96">
+
 Raskell is a strict, functional language I'm building in Haskell. It takes
 Haskell's expression syntax (function application, pattern matching, guards,
 comprehensions) and borrows a bit of Ruby's ergonomics (`puts`, blocks like

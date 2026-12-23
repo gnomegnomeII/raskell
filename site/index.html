@@ -62,7 +62,8 @@ function render(p) {
   const ul = (xs) => `<ul>${xs.map(([t, d]) => `<li><strong>${esc(t)}.</strong> ${esc(d)}</li>`).join('')}</ul>`;
   const links = (xs) => `<ul>${xs.map(([t, u]) => `<li><a href="${esc(u)}">${esc(t)}</a></li>`).join('')}</ul>`;
   return [
-    `<h1>${esc(p.name)}</h1>`,
+    `<div style="display:flex;align-items:center;gap:14px"><img src="logo.jpg" alt="Raskell logo" width="68" height="68" style="border-radius:10px">`,
+    `<h1>${esc(p.name)}</h1></div>`,
     `<p class="sub">${esc(p.tagline)}</p>`,
     section('Why', paras(p.why)),
     section('How it works', pre(p.pipeline) + `<p>${esc(p.how)}</p>`),
