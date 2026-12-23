@@ -6,43 +6,81 @@
 <title>Raskell</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font: 17px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 46rem; margin: 4rem auto; padding: 0 1.25rem; }
+  body { font: 17px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 48rem; margin: 4rem auto; padding: 0 1.25rem; }
   h1 { font-size: 2.2rem; margin-bottom: .25rem; }
+  h2 { margin-top: 2.5rem; }
   .sub { opacity: .65; margin-top: 0; }
   pre { background: rgba(127,127,127,.12); padding: 1rem; overflow-x: auto; border-radius: 6px; }
-  code { font-family: inherit; }
   a { text-underline-offset: 3px; }
   ul { padding-left: 1.2rem; }
   footer { margin-top: 4rem; opacity: .6; font-size: .9rem; }
 </style>
 </head>
 <body>
-<h1>Raskell</h1>
-<p class="sub">A strict functional language with Haskell syntax and Ruby ergonomics, written in Haskell.</p>
+<script>
+const project = {
+  name: 'Raskell',
+  tagline: 'A strict functional language with Haskell syntax and Ruby ergonomics, written in Haskell.',
+  why: [
+    'Haskell is great but comes with friction I did not want to live with: lazy by default, a pile of pragmas just to write everyday code, records that need extensions for dot access, and tooling split across five programs.',
+    'Raskell keeps what makes Haskell good - expressions, pattern matching, algebraic data - while making the default experience strict, simple, and scriptable. It started as RawHaskell; I shortened the name.'
+  ],
+  pipeline: `.rhs / .rk source
+  -> Lexer        tokens
+  -> Parser       AST
+  -> Desugarer    HIR (records, effects, mut lowered)
+  -> TypeCheck    unification + effect rows
+  -> Backends     GHC Haskell | LIR | C | x86-64 ASM
+  -> Compiler     bytecode
+  -> Optimize     constant folding, jump threading, dead code
+  -> Verify       stack-height and bounds checks
+  -> VM           stack machine (with a JIT for hot functions)`,
+  how: 'The VM is a stack machine: instructions like push_int, add and call operate on a value stack, with an array of locals per frame. Hot functions are translated to C, compiled with clang at runtime, loaded with dlopen and called natively. Objects (.ro) use my own binary format with sections, symbols and relocations; a linker merges them into .exe images. There is also an assembler for the VM instruction set with binary encoding and decoding.',
+  useCases: [
+    ['Scripting with a functional core', 'Short programs, data munging, text processing - with pattern matching and comprehensions instead of loops.'],
+    ['Learning language implementation', 'A complete readable pipeline: lexer, parser, HIR, type checker, optimizer, verifier, bytecode compiler, VM, JIT, assembler, linker - all in one repo.'],
+    ['Embedding and extension', 'The VM is small and the runtime has region-based memory; it can be embedded behind a C ABI.'],
+    ['Research on language design', 'Record updates, effect rows, gradual typing, error unions - things awkward to prototype inside GHC.'],
+    ['Writing bytecode by hand', 'The assembler lets you write .rasm programs and run them directly.']
+  ],
+  code: 'fib n = if n < 2 then n else fib (n-1) + fib (n-2)\nputs (fib 25)\n\nevens = [x | x <- 1..100, x % 2 == 0]',
+  build: 'ghc -O2 -isrc -o rawhaskell-bin src/Main/Main.hs -lssl -lcrypto\n./rawhaskell-bin examples/test2.rhs\n./rawhaskell-bin --repl',
+  links: [
+    ['README', 'https://github.com/gnomegnomeII/raskell#readme'],
+    ['Language reference', 'https://github.com/gnomegnomeII/raskell/blob/main/docs/LANGUAGE.md'],
+    ['Benchmarks', 'https://github.com/gnomegnomeII/raskell/blob/main/docs/BENCHMARKS.md'],
+    ['Source on GitHub', 'https://github.com/gnomegnomeII/raskell']
+  ]
+};
 
-<p>Raskell is a small language project: a parser, a bytecode compiler, a stack VM,
-a type/effect checker, a linker, a JIT, and an assembler &mdash; all in Haskell.
-It used to be called RawHaskell.</p>
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-<pre><code>fib n = if n &lt; 2 then n else fib (n-1) + fib (n-2)
-puts (fib 25)
+function render(p) {
+  const section = (title, inner) => `<h2>${esc(title)}</h2>${inner}`;
+  const pre = (text) => `<pre>${esc(text)}</pre>`;
+  const paras = (xs) => xs.map((x) => `<p>${esc(x)}</p>`).join('');
+  const ul = (xs) => `<ul>${xs.map(([t, d]) => `<li><strong>${esc(t)}.</strong> ${esc(d)}</li>`).join('')}</ul>`;
+  const links = (xs) => `<ul>${xs.map(([t, u]) => `<li><a href="${esc(u)}">${esc(t)}</a></li>`).join('')}</ul>`;
+  return [
+    `<h1>${esc(p.name)}</h1>`,
+    `<p class="sub">${esc(p.tagline)}</p>`,
+    section('Why', paras(p.why)),
+    section('How it works', pre(p.pipeline) + `<p>${esc(p.how)}</p>`),
+    section('Use cases', ul(p.useCases)),
+    section('Try it', pre(p.build) + pre(p.code)),
+    section('Docs', links(p.links)),
+    `<footer>MIT licensed. Rendered by a few lines of JavaScript.</footer>`
+  ].join('\n');
+}
 
-evens = [x | x &lt;- 1..100, x % 2 == 0]</code></pre>
-
-<h2>Docs</h2>
-<ul>
-  <li><a href="https://github.com/gnomegnomeII/raskell#readme">README</a></li>
-  <li><a href="https://github.com/gnomegnomeII/raskell/blob/main/docs/LANGUAGE.md">Language reference</a></li>
-  <li><a href="https://github.com/gnomegnomeII/raskell/blob/main/docs/BENCHMARKS.md">Benchmarks</a></li>
-  <li><a href="https://github.com/gnomegnomeII/raskell/blob/main/docs/OBJECT_FORMAT.md">Object format</a></li>
-  <li><a href="https://github.com/gnomegnomeII/raskell">Source on GitHub</a></li>
-</ul>
-
-<h2>Build</h2>
-<pre><code>ghc -O2 -isrc -o rawhaskell-bin src/Main/Main.hs -lssl -lcrypto
-./rawhaskell-bin examples/test2.rhs
-./rawhaskell-bin --repl</code></pre>
-
-<footer>MIT licensed. Hosted on GitHub Pages.</footer>
+const mount = document.createElement('main');
+mount.innerHTML = render(project);
+document.body.appendChild(mount);
+</script>
+<noscript>
+  <h1>Raskell</h1>
+  <p>A strict functional language with Haskell syntax and Ruby ergonomics.
+     Read the <a href="https://github.com/gnomegnomeII/raskell#readme">README</a>.</p>
+</noscript>
 </body>
 </html>
