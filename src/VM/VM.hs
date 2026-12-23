@@ -379,6 +379,7 @@ builtinNames =
   , "to_a", "dict_from", "entries", "uring_available"
   , "http_get", "http_post", "http_request", "sha256", "base64_encode", "base64_decode", "random_bytes"
   , "sqlite_open", "sqlite_exec", "sqlite_query", "sqlite_close"
+  , "step", "each_with_index", "to_h", "min_by", "max_by"
   , "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map"
   , "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture"
   , "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">="
@@ -797,6 +798,26 @@ storeCapture caps i v =
     VCell ref -> writeIORef ref v >> return caps
     _ -> return (take i caps ++ [v] ++ drop (i + 1) caps)
 
+everyNth :: Int64 -> [Value] -> [Value]
+everyNth n xs = go xs
+  where
+    go [] = []
+    go ys = let (first : _) = ys in first : go (drop (fromIntegral n) ys)
+
+extremeBy :: VMState -> [Value] -> Ordering -> IO Value
+extremeBy st [f, VList []] _ = throwVM "extreme of empty list"
+extremeBy st [f, VList (x : xs)] want = do
+  kx <- callValue st f [x]
+  go f want x kx xs
+  where
+    go _ _ best _ [] = return best
+    go f want best kbest (y : ys) = do
+      ky <- callValue st f [y]
+      let rel = valueOrd ky kbest
+          better = if want == LT then rel == LT else rel == GT
+      if better then go f want y ky ys else go f want best kbest ys
+extremeBy _ _ _ = throwVM "min_by/max_by expect (function, list)"
+
 chunksOf :: Int -> [a] -> [[a]]
 chunksOf _ [] = []
 chunksOf n xs = let (chunk, rest) = splitAt n xs in chunk : chunksOf n rest
@@ -1103,6 +1124,22 @@ callBuiltin st bid args
                           bytes <- randomBytesIO (fromIntegral (max 0 n))
                           return (VStr (map (toEnum . fromIntegral) (BS.unpack bytes)))
                         _ -> throwVM "random_bytes expects a count"
+    "step" -> case args of
+                [VInt n, VList xs] | n > 0 -> return (VList (everyNth n xs))
+                [VList xs, VInt n] | n > 0 -> return (VList (everyNth n xs))
+                [VInt _, VList xs] -> return (VList xs)
+                _ -> throwVM "step expects (n, list)"
+    "each_with_index" -> case args of
+                           [f, VList xs] -> do
+                             mapM_ (\(i, x) -> callValue st f [x, VInt (fromIntegral i)] >> return ()) (zip [0 :: Int ..] xs)
+                             return (VList xs)
+                           _ -> throwVM "each_with_index expects (function, list)"
+    "to_h" -> case args of
+                [VList pairs] -> return (VDict [(k, v) | VList [k, v] <- pairs])
+                [VDict d] -> return (VDict d)
+                _ -> throwVM "to_h expects a list of pairs"
+    "min_by" -> extremeBy st args LT
+    "max_by" -> extremeBy st args GT
     "sqlite_open" -> case args of
                        [VStr path] -> do
                          r <- openDB path
@@ -1247,7 +1284,7 @@ isHoPartial :: Int -> [Value] -> Bool
 isHoPartial bid args =
   let n = builtinName bid
       hoNames = ["map", "filter", "select", "reject", "reduce", "foldl", "each"
-                , "sort_by", "group_by", "flat_map", "partition", "zip_with", "any", "all"]
+                , "sort_by", "group_by", "flat_map", "partition", "zip_with", "any", "all", "min_by", "max_by", "each_with_index"]
   in n `elem` hoNames && case args of
        [v] -> isCallableVal v
        [v, _] -> n == "zip_with" && isCallableVal v
@@ -1647,6 +1684,19 @@ plainMethod st recv name args =
     "merge" -> case args of
                  [other] -> callBuiltin st (builtinIdOf' "merge") [recv, other]
                  _ -> throwVM "merge expects one dict"
+    "step" -> case args of
+                [n] -> callBuiltin st (builtinIdOf' "step") [n, recv]
+                _ -> throwVM "step expects a count"
+    "each_with_index" -> case args of
+                           [f] -> callBuiltin st (builtinIdOf' "each_with_index") [f, recv]
+                           _ -> throwVM "each_with_index expects a block"
+    "to_h" -> callBuiltin st (builtinIdOf' "to_h") [recv]
+    "min_by" -> case args of
+                  [f] -> callBuiltin st (builtinIdOf' "min_by") [f, recv]
+                  _ -> throwVM "min_by expects a block"
+    "max_by" -> case args of
+                  [f] -> callBuiltin st (builtinIdOf' "max_by") [f, recv]
+                  _ -> throwVM "max_by expects a block"
     "upper" -> methodStringMap recv toUpper
     "lower" -> methodStringMap recv toLower
     other
