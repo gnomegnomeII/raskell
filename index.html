@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raskell</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 46rem; margin: 4rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 2.2rem; margin-bottom: .25rem; }
+  .sub { opacity: .65; margin-top: 0; }
+  pre { background: rgba(127,127,127,.12); padding: 1rem; overflow-x: auto; border-radius: 6px; }
+  code { font-family: inherit; }
+  a { text-underline-offset: 3px; }
+  ul { padding-left: 1.2rem; }
+  footer { margin-top: 4rem; opacity: .6; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>Raskell</h1>
+<p class="sub">A strict functional language with Haskell syntax and Ruby ergonomics, written in Haskell.</p>
+
+<p>Raskell is a small language project: a parser, a bytecode compiler, a stack VM,
+a type/effect checker, a linker, a JIT, and an assembler &mdash; all in Haskell.
+It used to be called RawHaskell.</p>
+
+<pre><code>fib n = if n &lt; 2 then n else fib (n-1) + fib (n-2)
+puts (fib 25)
+
+evens = [x | x &lt;- 1..100, x % 2 == 0]</code></pre>
+
+<h2>Docs</h2>
+<ul>
+  <li><a href="https://github.com/gnomegnomeII/raskell#readme">README</a></li>
+  <li><a href="https://github.com/gnomegnomeII/raskell/blob/main/docs/LANGUAGE.md">Language reference</a></li>
+  <li><a href="https://github.com/gnomegnomeII/raskell/blob/main/docs/BENCHMARKS.md">Benchmarks</a></li>
+  <li><a href="https://github.com/gnomegnomeII/raskell/blob/main/docs/OBJECT_FORMAT.md">Object format</a></li>
+  <li><a href="https://github.com/gnomegnomeII/raskell">Source on GitHub</a></li>
+</ul>
+
+<h2>Build</h2>
+<pre><code>ghc -O2 -isrc -o rawhaskell-bin src/Main/Main.hs -lssl -lcrypto
+./rawhaskell-bin examples/test2.rhs
+./rawhaskell-bin --repl</code></pre>
+
+<footer>MIT licensed. Hosted on GitHub Pages.</footer>
+</body>
+</html>
