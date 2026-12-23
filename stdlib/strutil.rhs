@@ -1,0 +1,63 @@
+module StrUtil
+
+# String utilities package for Raskell.
+
+padLeft width fill s =
+  if s.length() >= width then s else fill * (width - s.length()) ++ s
+
+padRight width fill s =
+  if s.length() >= width then s else s ++ fill * (width - s.length())
+
+repeatStr n s = s * n
+
+capitalizeWords s = [capitalize w | w <- s.split(" ")].join(" ")
+
+truncate width s =
+  if s.length() <= width then s else s.substring(0, width) ++ "..."
+
+snakeCase s = s.replace(" ", "_").downcase()
+
+camelCase s =
+  let ws = s.split(" ")
+  in if length ws == 0
+       then s
+       else downcase (head ws) ++ ([capitalize w | w <- tail ws].join(""))
+
+isPalindrome s =
+  let clean = [c | c <- s.downcase().chars(), c != " "].join("")
+  in clean == clean.reverse()
+
+charCount c s = length [x | x <- s.chars(), x == c]
+
+wordsOf s = s.split(" ")
+
+lineCount s = length s.split("\n")
+
+indentBlock n block = [repeatStr n " " ++ line | line <- block.split("\n")].join("\n")
+
+wrap width text =
+  foldLines width (wordsOf text)
+
+foldLines width ws =
+  if length ws == 0
+    then ""
+    else
+      let first = head ws
+          rest = tail ws
+          fits = fitting width (length first) rest
+          line = ([first] ++ fits).join(" ")
+          remaining = drop (length fits) rest
+      in if length remaining == 0 then line else line ++ "\n" ++ foldLines width remaining
+
+fitting _ _ [] = []
+fitting width used (w : rest) =
+  if used + 1 + length w <= width
+    then w : fitting width (used + 1 + length w) rest
+    else []
+
+digitsOnly s = [c | c <- s.chars(), c >= "0" && c <= "9"].join("")
+
+stripPrefix pre s = if s.start_with? pre then s.substring(pre.length()) else s
+
+stripSuffix suf s =
+  if s.end_with? suf then s.substring(0, s.length() - suf.length()) else s

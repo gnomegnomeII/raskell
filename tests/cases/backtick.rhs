@@ -1,0 +1,2 @@
+puts (1 `max2` 2)
+puts (5 `min2` 3)

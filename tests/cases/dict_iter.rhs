@@ -1,0 +1,4 @@
+d = {a: 1, b: 2}
+d.each { |k, v| puts "#{k}=#{v}" }
+puts d.map { |k, v| v * 10 }
+puts d.filter { |k, v| v > 1 }

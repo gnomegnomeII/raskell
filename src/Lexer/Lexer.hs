@@ -393,11 +393,11 @@ scanInterp s = scanI 1 [] s
     scanI depth acc ('"' : cs) =
       case scanDQ cs of
         Left e -> Left e
-        Right (raw, rest) -> scanI depth (reverse raw ++ acc) rest
+        Right (raw, rest) -> scanI depth (reverse raw ++ "\"" ++ acc) rest
     scanI depth acc ('\'' : cs) =
       case scanSQ cs of
         Left e -> Left e
-        Right (raw, rest) -> scanI depth (reverse raw ++ acc) rest
+        Right (raw, rest) -> scanI depth (reverse raw ++ "'" ++ acc) rest
     scanI depth acc (c : cs) = scanI depth (c : acc) cs
 
 scanDQ :: String -> Either String (String, String)

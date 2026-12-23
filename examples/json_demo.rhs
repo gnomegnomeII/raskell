@@ -1,0 +1,7 @@
+import ../stdlib/json
+
+data = json_parse "{\"name\": \"raskell\", \"version\": 1, \"tags\": [\"fast\", \"strict\"], \"ok\": true}"
+puts data
+puts data.name
+puts data.tags
+puts (json_encode data)

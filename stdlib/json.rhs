@@ -1,0 +1,109 @@
+module Json
+
+# A small JSON package written in Raskell.
+# json_parse: string -> value   json_encode: value -> string
+
+skipWs s i =
+  if i < length s && isWs s[i]
+    then skipWs s (i + 1)
+    else i
+
+isWs c = c == " " || c == "\t" || c == "\n" || c == "\r"
+
+matchCh s i ch = i < length s && s[i] == ch
+
+json_parse s = fst (parseValue s (skipWs s 0))
+
+parseValue s i =
+  if matchCh s i "{"
+    then parseObject s (i + 1) []
+    else if matchCh s i "["
+      then parseArray s (i + 1) []
+      else if matchCh s i "\""
+        then parseStr s (i + 1) ""
+        else parseLiteral s i
+
+parseObject s i acc =
+  let j = skipWs s i in
+  if matchCh s j "}" then [dict_from acc, j + 1] else parseObjectStep s j acc
+
+parseObjectStep s j acc =
+  if matchCh s j "," then parseObject s (j + 1) acc else parseObjectEntry s j acc
+
+parseObjectEntry s j acc =
+  let pair = parseStr s (j + 1) ""
+      key = fst pair
+      k = skipWs s (snd pair)
+      i2 = if matchCh s k ":" then k + 1 else k
+      val = parseValue s (skipWs s i2)
+  in parseObject s (skipWs s (snd val)) (acc ++ [[key, fst val]])
+
+parseArray s i acc =
+  if matchCh s (skipWs s i) "]"
+    then [acc, skipWs s i + 1]
+    else if matchCh s (skipWs s i) ","
+      then parseArray s (skipWs s i + 1) acc
+      else
+        let val = parseValue s (skipWs s i)
+        in parseArray s (skipWs s (snd val)) (acc ++ [fst val])
+
+parseStr s i acc =
+  if i >= length s
+    then [acc, i]
+    else if s[i] == "\""
+      then [acc, i + 1]
+      else if s[i] == "\\"
+        then parseStr s (i + 2) (acc ++ escapeChar (if i + 1 < length s then s[i + 1] else " "))
+        else parseStr s (i + 1) (acc ++ s[i])
+
+escapeChar c =
+  if c == "n" then "\n"
+  else if c == "t" then "\t"
+  else if c == "r" then "\r"
+  else c
+
+parseLiteral s i =
+  if s.substring(i).start_with? "true"
+    then [true, i + 4]
+    else if s.substring(i).start_with? "false"
+      then [false, i + 5]
+      else if s.substring(i).start_with? "null"
+        then [nil, i + 4]
+        else parseNumber s i
+
+parseNumber s i =
+  let j = numberEnd s i
+      text = s.substring(i, j - i)
+      value = if text.index_of(".") >= 0 || text.index_of("e") >= 0 then to_f text else to_i text
+  in [value, j]
+
+numberEnd s i =
+  if i < length s && isNumChar s[i]
+    then numberEnd s (i + 1)
+    else i
+
+isNumChar c = c == "-" || c == "+" || c == "." || c == "e" || c == "E" || (c >= "0" && c <= "9")
+
+json_encode v =
+  if v == nil
+    then "null"
+    else if type_of v == "Bool"
+      then if v then "true" else "false"
+      else if type_of v == "Int" || type_of v == "Float"
+        then v.to_s()
+        else if type_of v == "String" || type_of v == "Symbol"
+          then "\"" ++ escapeStr v.to_s() ++ "\""
+          else if type_of v == "List"
+            then "[" ++ ([json_encode x | x <- v].join(",")) ++ "]"
+            else if type_of v == "Dict"
+              then "{" ++ ([ "\"" ++ escapeStr (fst kv).to_s() ++ "\":" ++ json_encode (snd kv) | kv <- v.to_a() ].join(",")) ++ "}"
+              else "null"
+
+escapeStr s = [escapeOne c | c <- s.chars()].join("")
+
+escapeOne c =
+  if c == "\"" then "\\\""
+  else if c == "\\" then "\\\\"
+  else if c == "\n" then "\\n"
+  else if c == "\t" then "\\t"
+  else c

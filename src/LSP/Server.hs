@@ -98,7 +98,9 @@ handleMethod method msg st =
         [ ("capabilities", JObj
             [ ("textDocumentSync", JNum 1)
             , ("documentFormattingProvider", JBool False)
-            , ("hoverProvider", JBool False)
+            , ("hoverProvider", JBool True)
+            , ("definitionProvider", JBool True)
+            , ("completionProvider", JObj [("triggerCharacters", JArr [JStr "."])])
             ])
         , ("serverInfo", JObj [("name", JStr "raskell-lsp"), ("version", JStr "1.0.0")])
         ])
@@ -128,6 +130,55 @@ handleMethod method msg st =
       case lookup uri (ssDocuments st) of
         Just text -> publishDiagnostics uri text
         Nothing -> return ()
+      return (Just st)
+    "textDocument/hover" -> do
+      let uri = fromMaybeStr "" (jLookupPath ["params", "textDocument", "uri"] msg)
+          pos = jLookupPath ["params", "position"] msg
+          line = maybe 0 id (pos >>= jLookup "line" >>= jInt)
+          char = maybe 0 id (pos >>= jLookup "character" >>= jInt)
+      case lookup uri (ssDocuments st) of
+        Just text -> do
+          let word = wordAt text line char
+          respond (jLookup "id" msg) $
+            if null word
+              then JNull
+              else JObj [ ("contents", JObj [ ("kind", JStr "markdown")
+                                            , ("value", JStr ("`" ++ word ++ "` - Raskell identifier")) ])
+                        , ("range", JObj [ ("start", JObj [("line", JNum (fromIntegral line)), ("character", JNum (fromIntegral char))])
+                                         , ("end", JObj [("line", JNum (fromIntegral line)), ("character", JNum (fromIntegral (char + length word)))]) ])
+                        ]
+        Nothing -> respond (jLookup "id" msg) JNull
+      return (Just st)
+    "textDocument/definition" -> do
+      let uri = fromMaybeStr "" (jLookupPath ["params", "textDocument", "uri"] msg)
+          pos = jLookupPath ["params", "position"] msg
+          line = maybe 0 id (pos >>= jLookup "line" >>= jInt)
+          char = maybe 0 id (pos >>= jLookup "character" >>= jInt)
+      case lookup uri (ssDocuments st) of
+        Just text -> do
+          let word = wordAt text line char
+          respond (jLookup "id" msg) $
+            case findDefinition text word of
+              Just (dl, dc) -> JObj
+                [ ("uri", JStr uri)
+                , ("range", JObj
+                    [ ("start", JObj [("line", JNum (fromIntegral dl)), ("character", JNum (fromIntegral dc))])
+                    , ("end", JObj [("line", JNum (fromIntegral dl)), ("character", JNum (fromIntegral (dc + length word)))])
+                    ])
+                ]
+              Nothing -> JNull
+        Nothing -> respond (jLookup "id" msg) JNull
+      return (Just st)
+    "textDocument/completion" -> do
+      let uri = fromMaybeStr "" (jLookupPath ["params", "textDocument", "uri"] msg)
+      case lookup uri (ssDocuments st) of
+        Just text -> do
+          let items = completionItems text
+          respond (jLookup "id" msg) (JObj
+            [ ("isIncomplete", JBool False)
+            , ("items", JArr [ JObj [("label", JStr w), ("kind", JNum 6)] | w <- items ])
+            ])
+        Nothing -> respond (jLookup "id" msg) (JObj [("isIncomplete", JBool True), ("items", JArr [])])
       return (Just st)
     "textDocument/didClose" -> do
       let uri = fromMaybeStr "" (jLookupPath ["params", "textDocument", "uri"] msg)
@@ -238,6 +289,61 @@ findLineWith text needle = go 0 (lines text)
         [] -> Nothing
         _ | pat `isPrefixOf` hay -> Just i
           | otherwise -> findSub pat (tail hay) (i + 1)
+
+wordAt :: String -> Int -> Int -> String
+wordAt text line char =
+  case drop line (lines text) of
+    (l : _) ->
+      let before = take char l
+          start = length (takeWhile isWordChar (reverse before))
+          after = drop char l
+          endPart = takeWhile isWordChar after
+          prefix = reverse (takeWhile isWordChar (reverse before))
+      in prefix ++ endPart
+    [] -> ""
+  where
+    isWordChar c = c == '_' || c == '?' || c == '!' || c == '.'
+      || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+
+findDefinition :: String -> String -> Maybe (Int, Int)
+findDefinition text name
+  | null name = Nothing
+  | otherwise = search 0 (lines text)
+  where
+    search _ [] = Nothing
+    search n (line : rest) =
+      case (dropWhile isSpace line, columnOf line) of
+        (l, col) ->
+          let firstWord = takeWhile (\c -> isWord c) l
+              isDef = firstWord == name
+                  || ("def " ++ name) `isPrefixOf` l
+                  || ("class " ++ name) `isPrefixOf` l
+                  || ("type " ++ name) `isPrefixOf` l
+          in if isDef then Just (n, col) else search (n + 1) rest
+    columnOf = length . takeWhile isSpace
+    isWord c = c == '_' || c == '?' || c == '!' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+    isSpace c = c == ' ' || c == '\t'
+
+completionItems :: String -> [String]
+completionItems text = unique (keywords ++ identifiers)
+  where
+    keywords =
+      [ "if", "then", "else", "case", "of", "let", "in", "where", "def", "end"
+      , "do", "while", "for", "unless", "class", "module", "import", "mut", "var"
+      , "try", "catch", "throw", "lazy", "force", "return", "when", "rescue"
+      , "begin", "attr", "self"
+      , "puts", "print", "map", "filter", "reduce", "each", "head", "tail"
+      , "length", "reverse", "sort", "sum", "join", "split", "upcase", "downcase"
+      , "strip", "zip", "flatten", "dict_from", "to_a", "sha256", "base64_encode"
+      , "json_parse", "json_encode", "sqlite_open", "sqlite_query", "http_get"
+      ]
+    identifiers = unique (concatMap wordsOfIdent (lines text))
+    wordsOfIdent line = filter isIdent (map (filter isIdentChar) (splitOnSpace line))
+    splitOnSpace = words
+    isIdent w = not (null w) && head w `elem` ['a' .. 'z'] ++ ['A' .. 'Z'] ++ "_"
+    isIdentChar c = c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '?' || c == '!'
+    unique [] = []
+    unique (x : xs) = x : unique (filter (/= x) xs)
 
 fromMaybeStr :: String -> Maybe JSON -> String
 fromMaybeStr def v = case v >>= jStr of

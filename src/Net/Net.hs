@@ -146,19 +146,14 @@ base64Encode input = go (map fromIntegral (BS.unpack input) :: [Int])
     enc :: Int -> Char
     enc b = table !! b
     go (a : b : c : rest) =
-      enc (a `shr` 2)
-      : enc (((a `and3` 3) `shl` 4) + (b `shr` 4))
-      : enc (((b `and15` 15) `shl` 2) + (c `shr` 6))
-      : enc (c `and63` 63)
+      enc (a `div` 4)
+      : enc (((a `mod` 4) * 16) + (b `div` 16))
+      : enc (((b `mod` 16) * 4) + (c `div` 64))
+      : enc (c `mod` 64)
       : go rest
-    go [a, b] = [ enc (a `shr` 2), enc (((a `and3` 3) `shl` 4) + (b `shr` 4)), enc ((b `and15` 15) `shl` 2), '=' ]
-    go [a] = [ enc (a `shr` 2), enc ((a `and3` 3) `shl` 4), '=', '=' ]
+    go [a, b] = [enc (a `div` 4), enc (((a `mod` 4) * 16) + (b `div` 16)), enc ((b `mod` 16) * 4), '=']
+    go [a] = [enc (a `div` 4), enc ((a `mod` 4) * 16), '=', '=']
     go [] = []
-    shr x k = x `div` (2 ^ k)
-    shl x k = (x * (2 ^ k)) `mod` 256
-    and3 x k = x `mod` (2 ^ k)
-    and15 x k = x `mod` (2 ^ k)
-    and63 x k = x `mod` (2 ^ k)
 
 base64Decode :: String -> BS.ByteString
 base64Decode str = BS.pack (go (filter (/= '=') str))

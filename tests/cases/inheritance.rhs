@@ -1,0 +1,28 @@
+class Animal
+  def init(name)
+    @name = name
+  end
+  def speak
+    "..."
+  end
+  def describe
+    "#{@name} says #{speak}"
+  end
+end
+
+class Dog < Animal
+  def speak
+    "woof"
+  end
+end
+
+class Cat < Animal
+  def speak
+    "meow"
+  end
+end
+
+d = Dog.new("Rex")
+c = Cat.new("Tom")
+puts d.describe
+puts c.describe

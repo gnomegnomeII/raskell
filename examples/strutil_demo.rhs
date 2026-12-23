@@ -1,0 +1,15 @@
+import ../stdlib/strutil
+
+puts (padLeft 8 "." "abc")
+puts (padRight 8 "." "abc")
+puts (capitalizeWords "hello wide world")
+puts (truncate 10 "a very long sentence")
+puts (snakeCase "Hello Wide World")
+puts (camelCase "hello wide world")
+puts (isPalindrome "Never odd or even")
+puts (charCount "o" "foo boo")
+puts (indentBlock 2 "a\nb")
+puts (wrap 10 "the quick brown fox jumps over the lazy dog")
+puts (digitsOnly "a1b2c3")
+puts (stripPrefix "pre-" "pre-fix")
+puts (stripSuffix "-suf" "fix-suf")

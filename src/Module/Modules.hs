@@ -60,7 +60,7 @@ moduleNameOf src =
     (n : _) -> Just (takeWhile isNameChar n)
     _ -> Nothing
   where
-    isNameChar c = isAlphaNum c || c == '_' || c == '.'
+    isNameChar c = isAlphaNum c || c == '_' || c == '.' || c == '/' || c == '/'
 
 importsOf :: String -> [String]
 importsOf src =
@@ -69,7 +69,7 @@ importsOf src =
       , "import " `isPrefixOf` trim line
       ]
   where
-    isNameChar c = isAlphaNum c || c == '_' || c == '.'
+    isNameChar c = isAlphaNum c || c == '_' || c == '.' || c == '/' || c == '/'
 
 trim :: String -> String
 trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace

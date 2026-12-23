@@ -50,7 +50,7 @@ typeCheckProg :: HIRProg -> Either [String] HIRProg
 typeCheckProg prog = runTCM (mapM typeCheckTop prog)
 
 typeCheckTop :: HIRTop -> TCM HIRTop
-typeCheckTop (HTBind b) = do
+typeCheckTop (HTBind b) = withContext ("in definition `" ++ hbName b ++ "`") $ do
   modify $ \s -> s { tcGlobals = Map.insert (hbName b) (TyFun (map hpType (hbParams b)) TyAny, hbEffects b) (tcGlobals s) }
   HTBind <$> typeCheckBind b
 typeCheckTop (HTType name ty) = do
@@ -78,6 +78,9 @@ typeCheckParam :: HIRParam -> TCM HIRParam
 typeCheckParam p = do
   modify $ \s -> s { tcVars = Map.insert (hpName p) (hpType p, hpMutable p, Set.empty) (tcVars s) }
   return p
+
+withContext :: String -> TCM a -> TCM a
+withContext ctx action = catchError action (\err -> throwError (ctx ++ "\n  > " ++ err))
 
 typeCheckExpr :: HIRExpr -> TCM HIRExpr
 typeCheckExpr (HLit l) = return (HLit l)
@@ -144,8 +147,8 @@ typeCheckExpr (HCall f args effs ty) = do
   let argTys = map getExprType args'
       funTy = getExprType f'
   case funTy of
-    TyFun paramTys retTy -> do
-      zipWithM_ unifyType paramTys argTys
+    TyFun paramTys retTy -> withContext ("in call to " ++ describeCallee f ++ " with " ++ show (length args) ++ " argument(s)") $ do
+      zipWithM_ (\pt at -> withContext ("argument " ++ show at ++ ": expected " ++ show pt) (unifyType pt at)) paramTys argTys
       unifyType ty retTy
     TyAny -> unifyType ty TyAny
     TyVar _ -> do
@@ -154,7 +157,7 @@ typeCheckExpr (HCall f args effs ty) = do
     _ -> throwError ("not a function: " ++ show funTy)
   checkSubsumption effs =<< gets tcEffectRow
   return (HCall f' args' effs ty)
-typeCheckExpr (HInfix op a b ty) = do
+typeCheckExpr (HInfix op a b ty) = withContext ("in operator `" ++ op ++ "`") $ do
   a' <- typeCheckExpr a
   b' <- typeCheckExpr b
   let ta = getExprType a'
@@ -175,6 +178,8 @@ typeCheckExpr (HInfix op a b ty) = do
     "||" -> do unifyType ta TyBool; unifyType tb TyBool; unifyType ty TyBool
     _ -> unifyType ty TyAny
   return (HInfix op a' b' ty)
+  where
+    _ctx = op
 typeCheckExpr (HMethod r name args effs ty) = do
   r' <- typeCheckExpr r
   args' <- mapM typeCheckExpr args
@@ -381,6 +386,12 @@ checkSubsumption :: Set Effect -> EffectRow -> TCM ()
 checkSubsumption req avail = do
   unless (subsumeEffects (EffectRow req Nothing) avail) $
     throwError ("effect not permitted: " ++ intercalate ", " (map show (Set.toList req)))
+
+describeCallee :: HIRExpr -> String
+describeCallee (HVar n _) = n
+describeCallee (HGlobal n _) = n
+describeCallee (HMethod _ name _ _ _) = name
+describeCallee _ = "<expression>"
 
 getExprType :: HIRExpr -> Type
 getExprType (HLit l) = case l of

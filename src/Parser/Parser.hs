@@ -427,7 +427,9 @@ parseDefBind :: Parser Bind
 parseDefBind = do
   defTok <- peekTok
   expectIdent "def"
-  name <- parseDefName
+  name0 <- parseDefName
+  isSetter <- setterAhead
+  name <- if isSetter then nextTok >> return (name0 ++ "=") else return name0
   pats <- parseDefParams
   isEq <- eatOp "="
   if isEq
@@ -647,6 +649,13 @@ parseDefParams = do
       if isE
         then nextTok >> parseExpr >> return ()
         else return ()
+
+setterAhead :: Parser Bool
+setterAhead = do
+  toks <- getToks
+  case toks of
+    (t0 : t1 : _) -> return (tKind t0 == TOp "=" && tKind t1 == TPunct '(')
+    _ -> return False
 
 data AssignTarget
   = ATVar String
@@ -935,24 +944,33 @@ parseReturnExpr = do
 parseLetExpr :: Parser Expr
 parseLetExpr = do
   expectIdent "let"
-  binds <- parseLetBinds
+  (binds, patternBinds) <- parseLetBinds
   expectIdent "in"
   skipNL
   body <- parseExpr
-  return (ELet binds body)
-
-parseLetBinds :: Parser [Bind]
-parseLetBinds = goRaw []
+  let wrapped = foldr wrapPattern body patternBinds
+  return (if null binds then wrapped else ELet binds wrapped)
   where
-    goRaw acc = do
+    wrapPattern (pat, e) acc = ECase e [(pat, Nothing, acc)]
+
+parseLetBinds :: Parser ([Bind], [(Pattern, Expr)])
+parseLetBinds = goRaw [] []
+  where
+    goRaw binds patBinds = do
       skipSepComma2
       isIn <- atIdent "in"
       eof <- atEOF
       if isIn || eof
-        then return (groupBinds (reverse acc))
+        then return (groupBinds (reverse binds), reverse patBinds)
         else do
-          nb <- parseLetBind
-          goRaw (nb : acc)
+          mBind <- attempt parseLetBind
+          case mBind of
+            Just nb -> goRaw (nb : binds) patBinds
+            Nothing -> do
+              pat <- parsePattern
+              _ <- eatOp "="
+              e <- parseExpr
+              goRaw binds ((pat, e) : patBinds)
     skipSepComma2 = do
       t <- peekTok
       if isSepTok t || tKind t == TPunct ','
@@ -987,19 +1005,27 @@ parseIfExpr invert = do
   if invert then expectIdent "unless" else expectIdent "if"
   condRaw <- parseExpr
   let cond = if invert then ENot condRaw else condRaw
+  saved <- getToks
+  skipSeps
   hasThen <- eatIdent "then"
   if hasThen
     then do
       skipNL
       th <- parseExpr
+      saved2 <- getToks
+      skipSeps
       hasElse <- eatIdent "else"
       if hasElse
         then do
           skipNL
           el <- parseExpr
           return (EIf cond th el)
-        else return (EIf cond th (ELit LNil))
-    else do
+        else do
+          setToks saved2
+          return (EIf cond th (ELit LNil))
+    else setToks saved >> statementIf cond
+  where
+    statementIf cond = do
       t <- peekTok
       if isSepTok t
         then do
@@ -1273,7 +1299,18 @@ parseCmp cmd = do
           skipNL
           r <- parseRangeL cmd
           return (EInfix op l r)
+      | isBacktickOp op -> do
+          nextTok
+          skipNL
+          r <- parseRangeL cmd
+          return (EInfix (stripBackticks op) l r)
     _ -> return l
+
+isBacktickOp :: String -> Bool
+isBacktickOp op = length op > 2 && head op == '`' && last op == '`'
+
+stripBackticks :: String -> String
+stripBackticks op = init (tail op)
 
 parseRangeL :: Bool -> Parser Expr
 parseRangeL cmd = do
@@ -1806,28 +1843,35 @@ parseListAtom = do
               e <- parseExpr
               listRest (e : acc)
         else return (reverse acc)
-    parseGens = go []
-      where
-        go acc = do
-          skipNL
-          isEnd <- atPunct ']'
-          if isEnd
-            then return (reverse acc)
-            else do
-              saved <- getToks
-              mg <- attempt parseGenBind
-              gen <- case mg of
-                       Just g -> return g
-                       Nothing -> do
-                         setToks saved
-                         ge <- parseExpr
-                         return (GenGuard ge)
-              hasComma <- eatPunct ','
-              if hasComma
-                then do
-                  skipNL
-                  go (gen : acc)
-                else go (gen : acc)
+    parseGens = parseCompGens
+
+parseCompGens :: Parser [Gen]
+parseCompGens = go []
+  where
+    go acc = do
+      skipNL
+      isEnd <- compEnd
+      if isEnd
+        then return (reverse acc)
+        else do
+          saved <- getToks
+          mg <- attempt parseGenBind
+          gen <- case mg of
+                   Just g -> return g
+                   Nothing -> do
+                     setToks saved
+                     ge <- parseExpr
+                     return (GenGuard ge)
+          hasComma <- eatPunct ','
+          if hasComma
+            then do
+              skipNL
+              go (gen : acc)
+            else go (gen : acc)
+    compEnd = do
+      a <- atPunct ']'
+      b <- atPunct '}'
+      return (a || b)
     parseGenBind = do
       pat <- parsePattern
       ok <- eatOp "<-"
@@ -1844,11 +1888,30 @@ parseBraceAtom = do
   if isUpdate
     then parseRecordUpdate
     else do
-      dict <- looksLikeDict
-      lab <- looksLikeLabelDict
-      if dict || lab
-        then parseDict
-        else parseBlockExpr
+      mComp <- attempt parseDictComp
+      case mComp of
+        Just comp -> return comp
+        Nothing -> do
+          dict <- looksLikeDict
+          lab <- looksLikeLabelDict
+          if dict || lab
+            then parseDict
+            else parseBlockExpr
+
+parseDictComp :: Parser Expr
+parseDictComp = do
+  expectPunct '{'
+  skipNL
+  k <- parseExpr
+  expectOp "=>"
+  skipNL
+  v <- parseExpr
+  expectOp "|"
+  skipNL
+  gens <- parseCompGens
+  skipNL
+  expectPunct '}'
+  return (ECall (EVar "dict_from") [EComp (EList [k, v]) gens])
 
 looksLikeRecordUpdate :: Parser Bool
 looksLikeRecordUpdate = do

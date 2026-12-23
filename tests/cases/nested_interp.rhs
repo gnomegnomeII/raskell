@@ -1,0 +1,3 @@
+puts "nested #{"inner #{1 + 1}"}"
+name = "world"
+puts "hello, #{name}!"

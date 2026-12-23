@@ -1,0 +1,7 @@
+db = sqlite_open ":memory:"
+sqlite_exec db "CREATE TABLE t (id INTEGER, name TEXT, score REAL)"
+sqlite_exec db "INSERT INTO t VALUES (1, 'alice', 9.5), (2, 'bob', 7.25)"
+rows = sqlite_query db "SELECT * FROM t ORDER BY id"
+puts rows
+puts rows[0].name
+sqlite_close db

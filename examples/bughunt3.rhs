@@ -1,0 +1,18 @@
+puts 5.5 % 2
+puts 7.5 % 2.5
+puts "nested #{"inner #{1 + 1}"}"
+class P
+  def init(x)
+    @x = x
+  end
+  def x
+    @x
+  end
+  def x=(v)
+    @x = v
+  end
+end
+p = P.new(5)
+puts p.x
+p.x = 7
+puts p.x

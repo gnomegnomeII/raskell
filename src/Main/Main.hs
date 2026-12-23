@@ -18,6 +18,7 @@ import Module.Modules hiding (trim)
 import JIT.JIT (enableJIT)
 import Assembler.Assembler hiding (trim)
 import Verify.Verify
+import Web.WebIDE (startWebIDE)
 import Analysis.Stats
 import Check.Lint
 import Control.Exception (SomeException, catch, finally)
@@ -84,6 +85,8 @@ dispatch ["--version"] = putStrLn versionStr
 dispatch ["-v"] = putStrLn versionStr
 dispatch ["--repl"] = replLoop
 dispatch ["lsp"] = runLSP
+dispatch ["web"] = startWebIDE 8080
+dispatch ["web", portStr] = startWebIDE (read portStr)
 dispatch ["--lsp"] = runLSP
 dispatch ["init"] = initProject "." "app"
 dispatch ["init", dir] = initProject dir (baseName dir)
@@ -300,6 +303,11 @@ runAsm :: [Instr] -> IO ()
 runAsm instrs = do
   let code = Code "asm_main" 0 (listArray (0, length instrs - 1) instrs) 64 0
       codes = array (0, 0) [(0, code)]
+  case verifyProgram codes of
+    [] -> return ()
+    errs -> do
+      putStr (renderVerifyErrors errs)
+      exitFailure
   globalsArr <- newListArray (0, 1) [VNil, VNil]
   st <- VM.newVMState globalsArr 2 codes
   _ <- (VM.execTop st 0 >> return ()) `catch` (\ (e :: VMError) -> putErr ("error: " ++ vmErrorMsg e) >> exitFailure)

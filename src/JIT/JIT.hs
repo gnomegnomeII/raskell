@@ -45,7 +45,7 @@ jitHook :: Int -> Code -> [Value] -> IO (Maybe Value)
 jitHook idx code args = do
   dbg <- lookupEnv "RASKELL_JIT_DEBUG"
   case dbg of
-    Just _ -> hPutStrLn stderr ("jit: " ++ codeName code ++ " argc=" ++ show (length args) ++ " captures=" ++ show (codeNCaptures code) ++ " jittable=" ++ show (jittable code))
+    Just _ -> hPutStrLn stderr ("jit: " ++ codeName code ++ " argc=" ++ show (length args) ++ " captures=" ++ show (codeNCaptures code) ++ " jittable=" ++ show (jittable idx code))
     Nothing -> return ()
   jitHookBody idx code args
 
@@ -74,19 +74,29 @@ getJitted key code = do
   case Map.lookup key cache of
     Just entry -> return entry
     Nothing -> do
-      entry <- if jittable code then compileToNative key code else return Nothing
+      let selfIdx = selfIndex key
+      entry <- if jittable selfIdx code then compileToNative key code else return Nothing
       modifyIORef' jitCache (Map.insert key entry)
       return entry
 
-jittable :: Code -> Bool
-jittable code =
+selfIndex :: String -> Int
+selfIndex key =
+  case reads (takeWhile (/= ':') key) of
+    ((n, _) : _) -> n
+    [] -> -1
+
+jittable :: Int -> Code -> Bool
+jittable selfIdx code =
   codeNCaptures code == 0
   && codeArity code <= 8
-  && all supportedInstr (elems (codeInstrs code))
+  && all (supportedInstr selfIdx (codeArity code)) (elems (codeInstrs code))
 
-supportedInstr :: Instr -> Bool
-supportedInstr i =
+supportedInstr :: Int -> Int -> Instr -> Bool
+supportedInstr selfIdx arity i =
   case i of
+    IPushFunc n -> n == selfIdx
+    ICall n -> n == arity
+    ITailCall _ -> False
     IPushInt _ -> True
     IPushNil -> True
     IPushBool _ -> True
@@ -115,8 +125,8 @@ supportedInstr i =
     IMakeCellLocal _ -> True
     _ -> False
 
-emitC :: Code -> String
-emitC code = unlines $
+emitC :: Int -> Code -> String
+emitC selfIdx code = unlines $
   [ "#include <stdint.h>"
   , ""
   , "int64_t jit_fn(int64_t nargs, int64_t* args) {"
@@ -126,7 +136,7 @@ emitC code = unlines $
   , "  int64_t a, b;"
   , "  (void)a; (void)b; (void)nargs;"
   , "  for (int i = 0; i < " ++ show nlocals ++ "; i++) locals[i] = (i < nargs) ? args[i] : 0;"
-  ] ++ concatMap (\(pc, i) -> ("L" ++ show pc ++ ":;") : emitInstr i) (zip [0 ..] (elems (codeInstrs code))) ++
+  ] ++ concatMap (\(pc, i) -> ("L" ++ show pc ++ ":;") : emitInstr selfIdx code i) (zip [0 ..] (elems (codeInstrs code))) ++
   [ "  return 0;"
   , "}"
   ]
@@ -134,9 +144,17 @@ emitC code = unlines $
     nlocals = max 1 (codeNLocals code)
     stackSize = max 16 (2 * length (elems (codeInstrs code)) + codeArity code)
 
-emitInstr :: Instr -> [String]
-emitInstr i =
+emitInstr :: Int -> Code -> Instr -> [String]
+emitInstr selfIdx code i =
   case i of
+    IPushFunc n -> ["  stack[sp++] = " ++ show (negate (n + 1)) ++ "LL;"]
+    ICall n ->
+      [ "  { int64_t cargs[" ++ show (max 1 n) ++ "];"
+      , "    for (int k = " ++ show (n - 1) ++ "; k >= 0; k--) cargs[k] = stack[--sp];"
+      , "    int64_t callee = stack[--sp];"
+      , "    if (callee != " ++ show (negate (selfIdx + 1)) ++ "LL) return 0;"
+      , "    stack[sp++] = jit_fn(" ++ show n ++ ", cargs); }"
+      ]
     IPushInt n -> ["  stack[sp++] = " ++ show n ++ "LL;"]
     IPushNil -> ["  stack[sp++] = 0;"]
     IPushBool b -> ["  stack[sp++] = " ++ (if b then "1" else "0") ++ ";"]
@@ -177,7 +195,7 @@ compileToNative key code =
        let safeKey = map (\ c -> if c `elem` ['a' .. 'z'] ++ ['A' .. 'Z'] ++ ['0' .. '9'] then c else '_') key
            cFile = tmpDir </> ("raskell_jit_" ++ safeKey ++ "_" ++ show n ++ ".c")
            soFile = tmpDir </> ("raskell_jit_" ++ safeKey ++ "_" ++ show n ++ ".so")
-       writeFile cFile (emitC code)
+       writeFile cFile (emitC (selfIndex key) code)
        exitCode <- rawSystem "clang" ["-O2", "-shared", "-fPIC", "-o", soFile, cFile]
        case exitCode of
          ExitSuccess -> do

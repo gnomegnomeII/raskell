@@ -27,6 +27,11 @@ lintBind b =
   let paramNames = case bClauses b of
         (Clause pats _ _ : _) -> concatMap patternVars pats
         _ -> []
+      clausePats = [pats | Clause pats _ _ <- bClauses b]
+      nonExhaustive =
+        if not (null clausePats) && not (any (all irrefutable) clausePats)
+          then [Lint Warn ("non-exhaustive clauses for `" ++ bName b ++ "` (no catch-all pattern)")]
+          else []
       bodyLints = concatMap lintClause (bClauses b)
       shadowLints =
         [ Lint Warn ("duplicate parameter `" ++ n ++ "' in definition of " ++ bName b)
@@ -37,7 +42,7 @@ lintBind b =
         | n <- nub paramNames
         , n `notElem` concatMap clUse (bClauses b)
         ]
-  in shadowLints ++ unusedParams ++ bodyLints
+  in nonExhaustive ++ shadowLints ++ unusedParams ++ bodyLints
   where
     clUse (Clause _ mg body) = maybe [] usedVars mg ++ usedVars body
 
@@ -82,6 +87,9 @@ lintExpr bound e =
       in [ Lint Info ("unused let binding `" ++ n ++ "'") | n <- unused ]
          ++ bindLints ++ lintExpr (Set.union names bound) body
     ECase _ [] -> [Lint Warn "case expression with no alternatives"]
+    ECase _ alts
+      | not (caseExhaustive alts) ->
+          Lint Warn "non-exhaustive case expression (no catch-all, not all booleans/lists covered)" : childrenLints
     _ -> childrenLints
   where
     childrenLints = concatMap (lintExpr bound) (exprChildrenPure e)
@@ -169,6 +177,25 @@ usedVars e = nub (go e)
 
 usedInBind :: Bind -> [String]
 usedInBind b = concatMap (\ c -> usedVars (clBody c) ++ maybe [] usedVars (clGuard c)) (bClauses b)
+
+irrefutable :: Pattern -> Bool
+irrefutable PWild = True
+irrefutable (PVar _) = True
+irrefutable _ = False
+
+caseExhaustive :: [(Pattern, Maybe Expr, Expr)] -> Bool
+caseExhaustive alts =
+  any (\(p, g, _) -> isNothing g && irrefutable p) alts
+  || boolComplete || listComplete
+  where
+    pats = [p | (p, Nothing, _) <- alts]
+    isNothing Nothing = True
+    isNothing _ = False
+    boolComplete = PLit (LBool True) `elem` pats && PLit (LBool False) `elem` pats
+    listComplete = PListPat [] `elem` pats && any consLike pats
+    consLike (PConsPat _ _) = True
+    consLike (PListPat (_ : _)) = True
+    consLike _ = False
 
 duplicates :: Eq a => [a] -> [a]
 duplicates xs = [x | x <- nub xs, length (filter (== x) xs) > 1]

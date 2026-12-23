@@ -7,10 +7,10 @@ import Data.Map (Map)
 import qualified Data.Map as Map
 
 data Lit
-  = LInt Int64
-  | LFloat Double
+  = LInt !Int64
+  | LFloat !Double
   | LStr String
-  | LBool Bool
+  | LBool !Bool
   | LSym String
   | LNil
   deriving (Eq, Show)
@@ -79,11 +79,11 @@ data Gen
 data Clause = Clause
   { clPats :: [Pattern]
   , clGuard :: Maybe Expr
-  , clBody :: Expr
+  , clBody :: !Expr
   } deriving (Show)
 
 data Bind = Bind
-  { bName :: String
+  { bName :: !String
   , bType :: Maybe Type
   , bEffects :: [Effect]
   , bClauses :: [Clause]

@@ -1,0 +1,4 @@
+puts (sha256 "abc")
+puts (base64_encode "hello world")
+puts (base64_decode "aGVsbG8=")
+puts (length (random_bytes 16))

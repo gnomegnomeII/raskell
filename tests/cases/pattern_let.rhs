@@ -1,0 +1,2 @@
+puts (let [a, b] = [3, 4] in a + b)
+puts (let x = 10; [p, q] = [x, x * 2] in p + q)

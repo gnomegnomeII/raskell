@@ -2,8 +2,9 @@ module VM.VM where
 
 import Control.Exception (Exception, catch, throwIO)
 import Control.Monad (forM_, when, unless)
-import Data.Array (Array, array, elems, listArray, (!))
-import Data.Array.IO (IOArray, newListArray, readArray, writeArray)
+import Data.Array (Array, array, bounds, elems, listArray, (!))
+import Data.Array.IO (IOArray, newListArray)
+import Data.Array.Base (unsafeRead, unsafeWrite)
 import Data.Bits ((.&.), shiftL, shiftR)
 import Data.Char (chr, isAlphaNum, isDigit, isLower, isSpace, isUpper, ord, toLower, toUpper)
 import Data.Int (Int64)
@@ -18,6 +19,7 @@ import System.Directory (doesFileExist)
 import System.Process (rawSystem, readProcessWithExitCode)
 import Uring.Uring (ioUringAvailable)
 import HTTP.HTTP (HTTPResponse (..), httpGet, httpPost, httpRequest)
+import SQLite.SQLite (SQLValue (..), openDB, closeDB, execSQL, querySQL)
 import Net.Net (sha256Hex, base64Encode, base64Decode, randomBytesIO)
 import System.IO (hFlush, isEOF, stdin, stdout)
 import System.IO.Unsafe (unsafePerformIO)
@@ -130,7 +132,9 @@ toNumDouble v = throwVM ("expected number, got " ++ typeName v)
 
 toNumInt :: Value -> IO Int64
 toNumInt (VInt n) = return n
-toNumInt (VFloat d) = return (round d)
+toNumInt (VFloat d)
+  | isNaN d || isInfinite d = throwVM "cannot convert NaN or Infinity to Int"
+  | otherwise = return (round d)
 toNumInt v = throwVM ("expected number, got " ++ typeName v)
 
 isIntVal :: Value -> Bool
@@ -173,6 +177,7 @@ opDiv :: Value -> Value -> IO Value
 opDiv a b =
   case (a, b) of
     (VInt _, VInt 0) -> throwVM "division by zero"
+    (VInt x, VInt (-1)) | x == minBound -> return (VInt minBound)
     (VFloat _, VFloat 0) -> return (VFloat (0 / 0))
     _ -> numArith a b (\ x y -> if y == 0 then VInt 0 else VInt (x `div` y)) (\ x y -> VFloat (x / y)) (\ _ -> throwVM ("undefined / for " ++ typeName a ++ " and " ++ typeName b))
 
@@ -180,7 +185,9 @@ opMod :: Value -> Value -> IO Value
 opMod a b =
   case (a, b) of
     (VInt _, VInt 0) -> throwVM "division by zero"
-    _ -> numArith a b (\ x y -> VInt (x `mod` y)) (\ x y -> VFloat (fromIntegral (round x `mod` 1) + x - fromIntegral (round x) + y * 0)) (\ _ -> throwVM ("undefined % for " ++ typeName a ++ " and " ++ typeName b))
+    (VInt x, VInt (-1)) | x == minBound -> return (VInt 0)
+    (VFloat _, VFloat 0) -> return (VFloat (0 / 0))
+    _ -> numArith a b (\ x y -> VInt (x `mod` y)) (\ x y -> VFloat (x - y * fromIntegral (truncate (x / y)))) (\ _ -> throwVM ("undefined % for " ++ typeName a ++ " and " ++ typeName b))
 
 opPow :: Value -> Value -> IO Value
 opPow a b =
@@ -371,6 +378,7 @@ builtinNames =
   , "min_list", "max_list", "gcd", "clamp", "merge", "assert", "panic", "try", "ref", "deref", "set_ref"
   , "to_a", "dict_from", "entries", "uring_available"
   , "http_get", "http_post", "http_request", "sha256", "base64_encode", "base64_decode", "random_bytes"
+  , "sqlite_open", "sqlite_exec", "sqlite_query", "sqlite_close"
   , "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map"
   , "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture"
   , "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">="
@@ -472,7 +480,7 @@ newFrameLocals :: Code -> [Value] -> IO (IOArray Int Value)
 newFrameLocals code args = do
   let n = max (codeNLocals code) (length args)
   arr <- newListArray (0, max 0 (n - 1)) (replicate (max 0 n) VNil)
-  forM_ (zip [0 ..] args) (\(i, v) -> writeArray arr i v)
+  forM_ (zip [0 ..] args) (\(i, v) -> unsafeWrite arr i v)
   return arr
 
 execTop :: VMState -> Int -> IO Value
@@ -495,35 +503,45 @@ execFrame st code locals caps = loop code locals caps 0 []
         IPushFunc idx -> loop code locals caps (pc + 1) (VFunc idx [] : stack)
         IPushBuiltin bid -> loop code locals caps (pc + 1) (VBuiltin bid : stack)
         ILoadLocal i -> do
-          v <- readArray locals i
-          loop code locals caps (pc + 1) (v : stack)
+          v <- unsafeRead locals i
+          fused <- fuseAfter code locals pc v stack
+          case fused of
+            Just (pc', stack') -> loop code locals caps pc' stack'
+            Nothing -> loop code locals caps (pc + 1) (v : stack)
         ILoadLocalRef i -> do
-          v <- readArray locals i
+          v <- unsafeRead locals i
           loop code locals caps (pc + 1) (v : stack)
         ILoadCapture i ->
-          loop code locals caps (pc + 1) ((caps !! i) : stack)
-        ILoadCaptureRef i -> loop code locals caps (pc + 1) ((caps !! i) : stack)
+          if i < length caps
+            then loop code locals caps (pc + 1) ((caps !! i) : stack)
+            else throwVM ("capture index out of range: " ++ show i)
+        ILoadCaptureRef i ->
+          if i < length caps
+            then loop code locals caps (pc + 1) ((caps !! i) : stack)
+            else throwVM ("capture index out of range: " ++ show i)
         ILoadGlobal i -> do
-          v <- readArray (vmGlobals st) i
+          v <- unsafeRead (vmGlobals st) i
           loop code locals caps (pc + 1) (v : stack)
         IStoreLocal i ->
           case stack of
             (v : rest) -> do
-              old <- readArray locals i
-              storeThrough old v (writeArray locals i)
+              old <- unsafeRead locals i
+              storeThrough old v (unsafeWrite locals i)
               loop code locals caps (pc + 1) rest
             [] -> throwVM "stack underflow on store"
         IStoreCapture i ->
           case stack of
-            (v : rest) -> do
-              caps' <- storeCapture caps i v
-              loop code locals caps' (pc + 1) rest
+            (v : rest)
+              | i < length caps -> do
+                  caps' <- storeCapture caps i v
+                  loop code locals caps' (pc + 1) rest
+              | otherwise -> throwVM ("capture index out of range: " ++ show i)
             [] -> throwVM "stack underflow on store capture"
         IStoreGlobal i ->
           case stack of
             (v : rest) -> do
-              old <- readArray (vmGlobals st) i
-              storeThrough old v (writeArray (vmGlobals st) i)
+              old <- unsafeRead (vmGlobals st) i
+              storeThrough old v (unsafeWrite (vmGlobals st) i)
               loop code locals caps (pc + 1) rest
             [] -> throwVM "stack underflow on store global"
         IPushClosure idx ncap ->
@@ -691,25 +709,25 @@ execFrame st code locals caps = loop code locals caps 0 []
               loop code locals caps (pc + 1) (r : rest)
             _ -> throwVM "stack underflow on range"
         IBoxLocal i -> do
-          old <- readArray locals i
+          old <- unsafeRead locals i
           case old of
             VCell _ -> loop code locals caps (pc + 1) stack
             _ -> do
               ref <- newIORef old
-              writeArray locals i (VCell ref)
+              unsafeWrite locals i (VCell ref)
               loop code locals caps (pc + 1) stack
         IMakeCellLocal i -> do
           ref <- newIORef VNil
-          writeArray locals i (VCell ref)
+          unsafeWrite locals i (VCell ref)
           loop code locals caps (pc + 1) stack
         IPrependLocal i -> do
           case stack of
             (v : rest) -> do
-              old <- readArray locals i
+              old <- unsafeRead locals i
               vOld <- derefCell old
               case vOld of
                 VList xs -> do
-                  storeThrough old (VList (v : xs)) (writeArray locals i)
+                  storeThrough old (VList (v : xs)) (unsafeWrite locals i)
                   loop code locals caps (pc + 1) rest
                 _ -> throwVM "prepend accumulator is not a list"
             [] -> throwVM "stack underflow on prepend"
@@ -742,6 +760,28 @@ execFrame st code locals caps = loop code locals caps 0 []
               v' <- derefCell v
               loop code locals caps (pc + 1) (v' : rest)
             [] -> throwVM "stack underflow on deref"
+
+fuseAfter :: Code -> IOArray Int Value -> Int -> Value -> [Value] -> IO (Maybe (Int, [Value]))
+fuseAfter code locals pc v stack = do
+  let instrs = codeInstrs code
+      (_, hi) = bounds instrs
+  if pc + 2 > hi
+    then return Nothing
+    else case (v, instrs ! (pc + 1)) of
+      (VInt x, IPushInt n) ->
+        case instrs ! (pc + 2) of
+          IAdd -> return (Just (pc + 3, VInt (x + n) : stack))
+          ISub -> return (Just (pc + 3, VInt (x - n) : stack))
+          IMul -> return (Just (pc + 3, VInt (x * n) : stack))
+          _ -> return Nothing
+      (VInt x, ILoadLocal j) -> do
+        w <- unsafeRead locals j
+        case (w, instrs ! (pc + 2)) of
+          (VInt y, IAdd) -> return (Just (pc + 3, VInt (x + y) : stack))
+          (VInt y, ILe) -> return (Just (pc + 3, VBool (x <= y) : stack))
+          (VInt y, ILt) -> return (Just (pc + 3, VBool (x < y) : stack))
+          _ -> return Nothing
+      _ -> return Nothing
 
 derefCell :: Value -> IO Value
 derefCell (VCell ref) = readIORef ref
@@ -900,8 +940,8 @@ callBuiltin st bid args
                [VInt n] -> return (VInt (abs n))
                [VFloat d] -> return (VFloat (abs d))
                _ -> throwVM "abs expects a number"
-    "min2" -> cmpBuiltin args (GT) LT
-    "max2" -> cmpBuiltin args (LT) GT
+    "min2" -> cmpBuiltin args (== GT)
+    "max2" -> cmpBuiltin args (== LT)
     "sqrt" -> case args of [v] -> sqrtOf v; _ -> throwVM "sqrt expects a number"
     "floor" -> case args of [v] -> floorOf v; _ -> throwVM "floor expects a number"
     "ceil" -> case args of [v] -> ceilOf v; _ -> throwVM "ceil expects a number"
@@ -1063,6 +1103,30 @@ callBuiltin st bid args
                           bytes <- randomBytesIO (fromIntegral (max 0 n))
                           return (VStr (map (toEnum . fromIntegral) (BS.unpack bytes)))
                         _ -> throwVM "random_bytes expects a count"
+    "sqlite_open" -> case args of
+                       [VStr path] -> do
+                         r <- openDB path
+                         case r of
+                           Left err -> throwVM err
+                           Right h -> return (VInt (fromIntegral h))
+                       _ -> throwVM "sqlite_open expects a path"
+    "sqlite_exec" -> case args of
+                       [VInt h, VStr sql] -> do
+                         r <- execSQL (fromIntegral h) sql
+                         case r of
+                           Left err -> throwVM err
+                           Right n -> return (VInt (fromIntegral n))
+                       _ -> throwVM "sqlite_exec expects (handle, sql)"
+    "sqlite_query" -> case args of
+                        [VInt h, VStr sql] -> do
+                          r <- querySQL (fromIntegral h) sql
+                          case r of
+                            Left err -> throwVM err
+                            Right rows -> return (VList (map rowValue rows))
+                        _ -> throwVM "sqlite_query expects (handle, sql)"
+    "sqlite_close" -> case args of
+                        [VInt h] -> closeDB (fromIntegral h) >> return VNil
+                        _ -> throwVM "sqlite_close expects a handle"
     "http_request" -> case args of
                         [VStr method, VStr url, body, VDict hdrs] -> do
                           let headers = [ (displayVal k, displayVal v) | (k, v) <- hdrs ]
@@ -1161,6 +1225,15 @@ callBuiltin st bid args
     ">=" -> case args of [a, b] -> opCmp ">=" a b; _ -> throwVM "wrong number of arguments for >="
     other -> throwVM ("unknown builtin " ++ other)
 
+rowValue :: [(String, SQLValue)] -> Value
+rowValue fields = VDict [(VStr k, sqlValue v) | (k, v) <- fields]
+
+sqlValue :: SQLValue -> Value
+sqlValue (SQLInt n) = VInt n
+sqlValue (SQLFloat d) = VFloat d
+sqlValue (SQLText s) = VStr s
+sqlValue SQLNull = VNil
+
 responseToValue :: HTTPResponse -> Value
 responseToValue r = VDict
   [ (VStr "status", VInt (fromIntegral (hrStatus r)))
@@ -1221,12 +1294,10 @@ builtinSub [a] = case a of
 builtinSub [a, b] = opSub a b
 builtinSub _ = throwVM "wrong number of arguments for -"
 
-cmpBuiltin :: [Value] -> Ordering -> Ordering -> IO Value
-cmpBuiltin [a, b] bad good =
-  case valueOrd a b of
-    o | o == bad -> return a
-      | otherwise -> return b
-cmpBuiltin _ _ _ = throwVM "min2/max2 expect two arguments"
+cmpBuiltin :: [Value] -> (Ordering -> Bool) -> IO Value
+cmpBuiltin [a, b] preferB =
+  if preferB (valueOrd a b) then return b else return a
+cmpBuiltin _ _ = throwVM "min2/max2 expect two arguments"
 
 foldNums :: [Value] -> IO Value
 foldNums [] = return (VInt 0)

@@ -1,0 +1,14 @@
+f 0 = "zero"
+f 1 = "one"
+caseTest n = case n
+when 0 then "zero"
+when 1 then "one"
+end
+ok n = case n
+when true then "t"
+when false then "f"
+end
+catchAll n = case n
+when 0 then "zero"
+when _ then "many"
+end
