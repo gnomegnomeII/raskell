@@ -123,6 +123,7 @@ resolveInstrs instrs =
 compileProg :: Prog -> CompM Int
 compileProg prog = do
   let funcBinds = collectFuncBinds prog
+  mapM_ ensureGlobal (collectTopAssigned prog)
   mapM_ registerFunc funcBinds
   grouped <- groupTopBinds funcBinds
   mapM_ (\(name, clauses) -> compileTopFunction name clauses) grouped
@@ -135,6 +136,27 @@ compileProg prog = do
         Nothing -> do
           idx <- allocCodeIdx
           modify (\ st -> st { csFuncs = Map.insert name idx (csFuncs st) })
+
+collectTopAssigned :: Prog -> [String]
+collectTopAssigned prog = concatMap fromTop prog
+  where
+    fromTop (TStmt e) = scan e
+    fromTop _ = []
+    scan e =
+      case e of
+        ESeq es -> concatMap scan es
+        EAssign n _ -> [n]
+        EGlobalAssign n _ -> [n]
+        EOpAssign n _ _ -> [n]
+        ESet n _ -> [n]
+        EVarDecl n _ _ -> [n]
+        EVarMut n _ _ -> [n]
+        EIf _ a b -> scan a ++ scan b
+        EWhile _ body -> scan body
+        EFor _ _ body -> scan body
+        ECase _ alts -> concatMap (\(_, _, body) -> scan body) alts
+        EBindStmt b -> concatMap (\c -> scan (clBody c)) (bClauses b)
+        _ -> []
 
 collectFuncBinds :: Prog -> [(String, [Clause])]
 collectFuncBinds prog =

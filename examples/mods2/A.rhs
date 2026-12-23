@@ -1,0 +1,4 @@
+module A
+pi = 3.14159
+greeting = "hello"
+area r = pi * r * r

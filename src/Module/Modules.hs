@@ -24,7 +24,7 @@ loadModuleGraph rootFile = do
       let rootUnit = mkUnit rootPath rootSrc
       go [rootUnit] [rootPath] []
   where
-    go [] _ done = return (Right (reverse done))
+    go [] _ done = return (Right done)
     go (u : pending) visited done = do
       let dir = takeDirectory (muPath u)
       resolved <- mapM (resolveImport dir) (muImports u)
