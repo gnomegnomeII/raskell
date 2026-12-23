@@ -1,0 +1,11 @@
+import ../stdlib/ai
+
+msgs = [systemMsg "You are terse.", userMsg "Say hi."]
+puts (conversation msgs).turns
+puts (chatRequestBody "gpt-x" msgs 0.2)
+puts (estimateTokens "four words here now")
+puts (chunkText 4 "abcdefghij")
+puts (cosineSimilarity [1, 0] [1, 0])
+puts (cosineSimilarity [1, 0] [0, 1])
+puts (mostSimilar [1, 1] [[1, 0], [1, 1], [0, 1]])
+puts (promptWith [["2+2?", "4"], ["3*3?", "9"]] "What is 5+5?")

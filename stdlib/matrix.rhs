@@ -1,0 +1,90 @@
+module Matrix
+
+# Matrix / linear algebra package written in Raskell.
+# Matrices are lists of row lists: [[1, 2], [3, 4]].
+
+
+mat_transpose m =
+  if length m == 0
+    then []
+    else [[row[i] | row <- m] | i <- 0..length (head m) - 1]
+
+mat_mul a b =
+  bt = mat_transpose b
+  [[dot row col | col <- bt] | row <- a]
+
+mat_vec m v = [dot row v | row <- m]
+
+mat_add a b = [[x + y | [x, y] <- zip ra rb] | [ra, rb] <- zip a b]
+
+mat_sub a b = [[x - y | [x, y] <- zip ra rb] | [ra, rb] <- zip a b]
+
+mat_scale k m = [[k * x | x <- row] | row <- m]
+
+mat_identity n = [[if i == j then 1 else 0 | j <- 0..n - 1] | i <- 0..n - 1]
+
+mat_pow m k =
+  if k <= 0 then mat_identity (length m) else mat_mul m (mat_pow m (k - 1))
+
+mat_map f m = [[f x | x <- row] | row <- m]
+
+mat_apply f m = f m
+
+vec_add a b = [x + y | [x, y] <- zip a b]
+vec_sub a b = [x - y | [x, y] <- zip a b]
+vec_scale k a = [k * x | x <- a]
+
+vec_norm a = norm a
+
+vec_normalize a = if norm a == 0 then a else [x / norm a | x <- a]
+
+det2 [[a, b], [c, d]] = a * d - b * c
+
+det3 [[a, b, c], [d, e, f], [g, h, i]] = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+
+# Row echelon form via Gaussian elimination (no pivoting).
+rowEchelon m =
+  if length m == 0
+    then []
+    else rowEchelonStep m
+
+rowEchelonStep m =
+  let first = head m
+      rest = tail m
+      pivotIdx = firstNonZero first 0
+  in if pivotIdx == -1
+       then rowEchelon rest
+       else
+         let pivotVal = first[pivotIdx]
+             normalized = [x / pivotVal | x <- first]
+             eliminated = [eliminateRow normalized pivotIdx row | row <- rest]
+         in [normalized] ++ rowEchelon eliminated
+
+firstNonZero row i =
+  if i >= length row then (0 - 1) else if row[i] != 0 then i else firstNonZero row (i + 1)
+
+eliminateRow pivot pivotIdx row =
+  factor = row[pivotIdx]
+  [row[i] - factor * pivot[i] | i <- 0..length row - 1]
+
+rank m = length (rowEchelon m)
+
+softmax xs =
+  exps = [exp x | x <- xs]
+  total = sum exps
+  [e / total | e <- exps]
+
+exp x = 2.718281828459045 ** x
+
+argmax xs = (reduce { |best, pair| if pair[1] > best[1] then pair else best } (zip (0..length xs - 1) xs))[0]
+
+dot xs ys = sum [a * b | [a, b] <- zip xs ys]
+
+norm xs = sqrt (sum [x * x | x <- xs])
+
+avg xs = sum xs / length xs
+
+relu x = if x > 0 then x else 0
+sigmoid x = 1 / (1 + exp (-x))
+
+mseLoss preds targets = sum [(p - t) * (p - t) | [p, t] <- zip preds targets] / length preds

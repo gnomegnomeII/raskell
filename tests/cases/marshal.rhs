@@ -1,0 +1,9 @@
+x = {a: [1, 2.5, "str", :sym], b: true, c: nil}
+blob = marshal x
+y = unmarshal blob
+puts y
+puts y.a[1]
+f = { |n| n * 2 }
+blob2 = marshal [f, 10]
+pair = unmarshal blob2
+puts (pair[0] 21)

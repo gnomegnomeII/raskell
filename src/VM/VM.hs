@@ -1,6 +1,6 @@
 module VM.VM where
 
-import Control.Exception (Exception, catch, throwIO)
+import Control.Exception (Exception, SomeException, catch, throwIO)
 import Control.Monad (forM_, when, unless)
 import Data.Array (Array, array, bounds, elems, listArray, (!))
 import Data.Array.IO (IOArray, newListArray)
@@ -8,7 +8,7 @@ import Data.Array.Base (unsafeRead, unsafeWrite)
 import Data.Bits ((.&.), shiftL, shiftR)
 import Data.Char (chr, isAlphaNum, isDigit, isLower, isSpace, isUpper, ord, toLower, toUpper)
 import Data.Int (Int64)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef, atomicModifyIORef', modifyIORef')
 import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort, sortBy)
 import Data.Ord (comparing)
 import qualified Data.Map as Map
@@ -23,8 +23,13 @@ import SQLite.SQLite (SQLValue (..), openDB, closeDB, execSQL, querySQL)
 import Net.Net (sha256Hex, base64Encode, base64Decode, randomBytesIO)
 import System.IO (hFlush, isEOF, stdin, stdout)
 import System.IO.Unsafe (unsafePerformIO)
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, threadDelay, MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.Chan (Chan, newChan, writeChan, readChan)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BL
+import Data.Binary.Put
+import Data.Binary.Get
+import GHC.Float (castDoubleToWord64, castWord64ToDouble)
 
 data Value
   = VInt !Int64
@@ -380,6 +385,7 @@ builtinNames =
   , "http_get", "http_post", "http_request", "sha256", "base64_encode", "base64_decode", "random_bytes"
   , "sqlite_open", "sqlite_exec", "sqlite_query", "sqlite_close"
   , "step", "each_with_index", "to_h", "min_by", "max_by"
+  , "spawn", "await", "channel", "send", "recv", "marshal", "unmarshal"
   , "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map"
   , "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture"
   , "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">="
@@ -835,6 +841,94 @@ exitCodeNum :: ExitCode -> Int
 exitCodeNum ExitSuccess = 0
 exitCodeNum (ExitFailure n) = n
 
+{-# NOINLINE threadTable #-}
+threadTable :: IORef (Map.Map Int (MVar (Maybe Value)))
+threadTable = unsafePerformIO (newIORef Map.empty)
+
+{-# NOINLINE chanTable #-}
+chanTable :: IORef (Map.Map Int (Chan Value))
+chanTable = unsafePerformIO (newIORef Map.empty)
+
+{-# NOINLINE concCounter #-}
+concCounter :: IORef Int
+concCounter = unsafePerformIO (newIORef 1)
+
+nextConcHandle :: IO Int
+nextConcHandle = atomicModifyIORef' concCounter (\k -> (k + 1, k))
+
+catchAny :: IO a -> (SomeException -> IO a) -> IO a
+catchAny = catch
+
+marshalValue :: Value -> IO BS.ByteString
+marshalValue v = return (BL.toStrict (runPut (putValue 0 v)))
+
+putValue :: Int -> Value -> Put
+putValue depth v
+  | depth > 512 = putWord8 255
+  | otherwise =
+  case v of
+    VInt n -> tag 0 >> putWord64le (fromIntegral n)
+    VFloat d -> tag 1 >> putWord64le (castDoubleToWord64 d)
+    VBool b -> tag 2 >> putWord8 (if b then 1 else 0)
+    VStr str -> tag 3 >> putText str
+    VSym str -> tag 4 >> putText str
+    VList xs -> tag 5 >> putList depth xs
+    VDict xs -> tag 6 >> putCount (length xs) >> mapM_ (\(k, val) -> putValue depth k >> putValue depth val) xs
+    VFunc i caps -> tag 7 >> putWord32le (fromIntegral i) >> putList depth caps
+    VBuiltin i -> tag 8 >> putWord32le (fromIntegral i)
+    VPartial i args -> tag 9 >> putWord32le (fromIntegral i) >> putList depth args
+    VObject _ _ -> tag 10
+    VCell _ -> tag 11
+    VNil -> tag 12
+  where
+    tag n = putWord8 n
+    putText str = putCount (length str) >> mapM_ (putWord8 . fromIntegral . fromEnum) str
+    putCount n = putWord32le (fromIntegral n)
+    putList d xs = putCount (length xs) >> mapM_ (putValue (d + 1)) xs
+
+unmarshalValue :: BS.ByteString -> IO (Either String Value)
+unmarshalValue bytes =
+  case runGetOrFail (getValue 0) (BL.fromStrict bytes) of
+    Left (_, off, err) -> return (Left ("unmarshal error at " ++ show off ++ ": " ++ err))
+    Right (_, _, v) -> return (Right v)
+
+getValue :: Int -> Get Value
+getValue depth
+  | depth > 512 = fail "unmarshal: value too deep"
+  | otherwise = do
+      t <- getWord8
+      case t of
+        0 -> VInt . fromIntegral <$> getWord64le
+        1 -> VFloat . castWord64ToDouble <$> getWord64le
+        2 -> do b <- getWord8; return (VBool (b /= 0))
+        3 -> VStr <$> getText
+        4 -> VSym <$> getText
+        5 -> VList <$> getList depth
+        6 -> do
+          n <- getCount
+          pairs <- mapM (\_ -> (,) <$> getValue depth <*> getValue depth) [1 .. n]
+          return (VDict pairs)
+        7 -> do
+          i <- fromIntegral <$> getWord32le
+          caps <- getList depth
+          return (VFunc i caps)
+        8 -> VBuiltin . fromIntegral <$> getWord32le
+        9 -> do
+          i <- fromIntegral <$> getWord32le
+          args <- getList depth
+          return (VPartial i args)
+        12 -> return VNil
+        _ -> fail ("unmarshal: unsupported value tag " ++ show t ++ " (objects and refs are not serializable)")
+  where
+    getText = do
+      n <- getCount
+      chars <- mapM (\_ -> toEnum . fromIntegral <$> getWord8) [1 .. n]
+      return chars
+    getCount = fromIntegral <$> getWord32le
+    getList d = do
+      n <- getCount
+      mapM (\_ -> getValue (d + 1)) [1 .. n]
+
 takeEveryOther :: [a] -> [a]
 takeEveryOther [] = []
 takeEveryOther [x] = [x]
@@ -1124,6 +1218,57 @@ callBuiltin st bid args
                           bytes <- randomBytesIO (fromIntegral (max 0 n))
                           return (VStr (map (toEnum . fromIntegral) (BS.unpack bytes)))
                         _ -> throwVM "random_bytes expects a count"
+    "marshal" -> case args of
+                   [v] -> do
+                     bytes <- marshalValue v
+                     return (VStr (map (toEnum . fromIntegral) (BS.unpack bytes)))
+                   _ -> throwVM "marshal expects one value"
+    "unmarshal" -> case args of
+                     [v] -> do
+                       let bytes = BS.pack (map (fromIntegral . fromEnum) (displayVal v))
+                       r <- unmarshalValue bytes
+                       case r of
+                         Left err -> throwVM err
+                         Right val -> return val
+                     _ -> throwVM "unmarshal expects one string"
+    "spawn" -> case args of
+                 [f] -> do
+                   mv <- newEmptyMVar
+                   n <- nextConcHandle
+                   modifyIORef' threadTable (Map.insert n mv)
+                   _ <- forkIO $ (callValue st f []) `catchAny` (\_ -> return VNil) >>= \r -> putMVar mv (Just r)
+                   return (VInt (fromIntegral n))
+                 _ -> throwVM "spawn expects a function"
+    "await" -> case args of
+                [VInt h] -> do
+                  table <- readIORef threadTable
+                  case Map.lookup (fromIntegral h) table of
+                    Just mv -> do
+                      mr <- takeMVar mv
+                      return (maybe VNil id mr)
+                    Nothing -> throwVM "invalid thread handle"
+                _ -> throwVM "await expects a thread handle"
+    "channel" -> case args of
+                   [] -> do
+                     ch <- newChan
+                     n <- nextConcHandle
+                     modifyIORef' chanTable (Map.insert n ch)
+                     return (VInt (fromIntegral n))
+                   _ -> throwVM "channel takes no arguments"
+    "send" -> case args of
+                [VInt h, v] -> do
+                  table <- readIORef chanTable
+                  case Map.lookup (fromIntegral h) table of
+                    Just ch -> writeChan ch v >> return v
+                    Nothing -> throwVM "invalid channel handle"
+                _ -> throwVM "send expects (channel, value)"
+    "recv" -> case args of
+                [VInt h] -> do
+                  table <- readIORef chanTable
+                  case Map.lookup (fromIntegral h) table of
+                    Just ch -> readChan ch
+                    Nothing -> throwVM "invalid channel handle"
+                _ -> throwVM "recv expects a channel"
     "step" -> case args of
                 [VInt n, VList xs] | n > 0 -> return (VList (everyNth n xs))
                 [VList xs, VInt n] | n > 0 -> return (VList (everyNth n xs))
@@ -1684,6 +1829,57 @@ plainMethod st recv name args =
     "merge" -> case args of
                  [other] -> callBuiltin st (builtinIdOf' "merge") [recv, other]
                  _ -> throwVM "merge expects one dict"
+    "marshal" -> case args of
+                   [v] -> do
+                     bytes <- marshalValue v
+                     return (VStr (map (toEnum . fromIntegral) (BS.unpack bytes)))
+                   _ -> throwVM "marshal expects one value"
+    "unmarshal" -> case args of
+                     [v] -> do
+                       let bytes = BS.pack (map (fromIntegral . fromEnum) (displayVal v))
+                       r <- unmarshalValue bytes
+                       case r of
+                         Left err -> throwVM err
+                         Right val -> return val
+                     _ -> throwVM "unmarshal expects one string"
+    "spawn" -> case args of
+                 [f] -> do
+                   mv <- newEmptyMVar
+                   n <- nextConcHandle
+                   modifyIORef' threadTable (Map.insert n mv)
+                   _ <- forkIO $ (callValue st f []) `catchAny` (\_ -> return VNil) >>= \r -> putMVar mv (Just r)
+                   return (VInt (fromIntegral n))
+                 _ -> throwVM "spawn expects a function"
+    "await" -> case args of
+                [VInt h] -> do
+                  table <- readIORef threadTable
+                  case Map.lookup (fromIntegral h) table of
+                    Just mv -> do
+                      mr <- takeMVar mv
+                      return (maybe VNil id mr)
+                    Nothing -> throwVM "invalid thread handle"
+                _ -> throwVM "await expects a thread handle"
+    "channel" -> case args of
+                   [] -> do
+                     ch <- newChan
+                     n <- nextConcHandle
+                     modifyIORef' chanTable (Map.insert n ch)
+                     return (VInt (fromIntegral n))
+                   _ -> throwVM "channel takes no arguments"
+    "send" -> case args of
+                [VInt h, v] -> do
+                  table <- readIORef chanTable
+                  case Map.lookup (fromIntegral h) table of
+                    Just ch -> writeChan ch v >> return v
+                    Nothing -> throwVM "invalid channel handle"
+                _ -> throwVM "send expects (channel, value)"
+    "recv" -> case args of
+                [VInt h] -> do
+                  table <- readIORef chanTable
+                  case Map.lookup (fromIntegral h) table of
+                    Just ch -> readChan ch
+                    Nothing -> throwVM "invalid channel handle"
+                _ -> throwVM "recv expects a channel"
     "step" -> case args of
                 [n] -> callBuiltin st (builtinIdOf' "step") [n, recv]
                 _ -> throwVM "step expects a count"

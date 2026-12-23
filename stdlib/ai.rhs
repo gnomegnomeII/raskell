@@ -1,0 +1,92 @@
+module Ai
+
+# AI helpers for Raskell.
+# Pure utilities are fully testable offline; the chat client needs an API key.
+
+import ../stdlib/json
+
+# ---- messages ----
+
+systemMsg content = {"role" => "system", "content" => content}
+userMsg content = {"role" => "user", "content" => content}
+assistantMsg content = {"role" => "assistant", "content" => content}
+
+conversation msgs = {
+  "messages" => msgs,
+  "turns" => length msgs
+}
+
+# ---- request building ----
+
+chatRequestBody model messages temperature =
+  json_encode {
+    "model" => model,
+    "messages" => messages,
+    "temperature" => temperature
+  }
+
+chatHeaders apiKey = {
+  "Content-Type" => "application/json",
+  "Authorization" => "Bearer #{apiKey}"
+}
+
+# POST a chat completion request to any OpenAI-compatible endpoint.
+ai_chat baseUrl apiKey model messages =
+  r = http_request "POST" (baseUrl ++ "/chat/completions") (chatRequestBody model messages 0.7) (chatHeaders apiKey)
+  if r.ok then okResponse r.body else errResponse r.body
+
+okResponse body =
+  parsed = json_parse body
+  {"ok" => true, "text" => parsed.choices[0].message.content, "usage" => parsed.usage, "raw" => body}
+
+errResponse body =
+  {"ok" => false, "text" => "", "raw" => body}
+
+# ---- pure utilities ----
+
+# Rough token estimate: ~4 characters per token for English text.
+estimateTokens text = (length text + 3) / 4
+
+fitsContext text maxTokens = estimateTokens text <= maxTokens
+
+truncateTokens text maxTokens =
+  if fitsContext text maxTokens then text else text.substring(0, maxTokens * 4)
+
+chunkText size text =
+  if length text <= size
+    then [text]
+    else [text.substring(0, size)] ++ chunkText size (text.substring(size))
+
+dot xs ys = sum [a * b | [a, b] <- zip xs ys]
+
+norm xs = sqrt (sum [x * x | x <- xs])
+
+cosineSimilarity xs ys =
+  if norm xs == 0 || norm ys == 0
+    then 0
+    else dot xs ys / (norm xs * norm ys)
+
+normalizeVector xs =
+  if norm xs == 0 then xs else [x / norm xs | x <- xs]
+
+topK k scored =
+  take k (sort_by { |pair| -pair[1] } scored)
+
+mostSimilar query vectors =
+  topK 1 [[i, cosineSimilarity query v] | [i, v] <- enumerate vectors]
+
+fillTemplate template bindings =
+  foldPairs template (bindings.to_a())
+
+foldPairs template [] = template
+foldPairs template [[k, v], ...rest] =
+  foldPairs (template.replace("{#{k}}", "#{v}")) rest
+
+joinParts ps = ps.join("")
+
+promptWith examples instruction =
+  joinParts [
+    "Examples:\n",
+    ([ "Q: #{q}\nA: #{a}\n" | [q, a] <- examples ]).join(""),
+    "\nInstruction: ", instruction, "\nA:"
+  ]

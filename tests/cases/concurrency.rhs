@@ -1,0 +1,8 @@
+ch = channel()
+w = spawn { send ch "hello from thread" }
+puts (recv ch)
+await w
+results = channel()
+workers = [spawn { send results (i * i) } | i <- 1..4]
+squares = [recv results | _ <- 1..4]
+puts (sort squares)

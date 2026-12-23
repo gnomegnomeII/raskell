@@ -1976,16 +1976,21 @@ parseDict = do
     then nextTok >> return (EDict [])
     else do
       entries <- parseEntries []
+      skipNL
       expectPunct '}'
       return (EDict entries)
   where
     parseEntries acc = do
       skipNL
-      entry <- parseEntry
-      hasComma <- eatPunct ','
-      if hasComma
-        then parseEntries (entry : acc)
-        else return (reverse (entry : acc))
+      isEnd <- atPunct '}'
+      if isEnd
+        then return (reverse acc)
+        else do
+          entry <- parseEntry
+          hasComma <- eatPunct ','
+          if hasComma
+            then parseEntries (entry : acc)
+            else return (reverse (entry : acc))
     parseEntry = do
       labKey <- labelKeyAhead
       if labKey
