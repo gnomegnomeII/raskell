@@ -798,6 +798,16 @@ emitOpInstr op = failC ("unknown operator " ++ op)
 compileInfix :: Env -> String -> Expr -> Expr -> Bool -> CompM ()
 compileInfix env "|>" l r tailPos = compilePipe env l r tailPos
 compileInfix env "|" l r tailPos = compilePipe env l r tailPos
+compileInfix env "?:" l r _ = do
+  endL <- freshLabel
+  compileExpr env l False
+  emit IDup
+  emit IPushNil
+  emit IEq
+  emit (IJumpIfFalse endL)
+  emit IPop
+  compileExpr env r False
+  markLabel endL
 compileInfix env ":" l r _ = do
   compileExpr env l False
   compileExpr env r False

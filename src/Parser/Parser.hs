@@ -1329,7 +1329,14 @@ parseOr cmd = do
           skipNL
           r <- parsePipeL cmd
           orRest (EOr l r)
-        else return l
+        else do
+          okDefault <- eatOp "?:"
+          if okDefault
+            then do
+              skipNL
+              r <- parsePipeL cmd
+              orRest (EInfix "?:" l r)
+            else return l
 
 parseAnd :: Bool -> Parser Expr
 parseAnd cmd = do
