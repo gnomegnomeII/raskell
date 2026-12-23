@@ -1,0 +1,21 @@
+-- Haskell-style module code
+fib :: Int -> Int
+fib n
+  | n < 2 = n
+  | otherwise = fib (n - 1) + fib (n - 2)
+
+sumAll :: [Int] -> Int
+sumAll [] = 0
+sumAll (x:xs) = x + sumAll xs
+
+evens :: [Int]
+evens = [x | x <- 1..20, x `mod2` 2 == 0]
+
+mod2 :: Int -> Int -> Int
+mod2 x m = x % m
+
+main :: ()
+main = do
+  puts (fib 10)
+  puts (sumAll [1, 2, 3])
+  puts evens

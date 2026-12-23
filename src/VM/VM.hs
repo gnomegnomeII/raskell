@@ -20,7 +20,7 @@ import System.Process (rawSystem, readProcessWithExitCode)
 import Uring.Uring (ioUringAvailable)
 import HTTP.HTTP (HTTPResponse (..), httpGet, httpPost, httpRequest)
 import SQLite.SQLite (SQLValue (..), openDB, closeDB, execSQL, querySQL)
-import Net.Net (sha256Hex, base64Encode, base64Decode, randomBytesIO)
+import Net.Net (sha256Hex, base64Encode, base64Decode, randomBytesIO, Conn, openConn, sendConn, recvConn, closeConn)
 import System.IO (hFlush, isEOF, stdin, stdout)
 import System.IO.Unsafe (unsafePerformIO)
 import Control.Concurrent (forkIO, threadDelay, MVar, newEmptyMVar, putMVar, takeMVar)
@@ -385,7 +385,7 @@ builtinNames =
   , "http_get", "http_post", "http_request", "sha256", "base64_encode", "base64_decode", "random_bytes"
   , "sqlite_open", "sqlite_exec", "sqlite_query", "sqlite_close"
   , "step", "each_with_index", "to_h", "min_by", "max_by"
-  , "spawn", "await", "channel", "send", "recv", "marshal", "unmarshal"
+  , "spawn", "await", "channel", "send", "recv", "marshal", "unmarshal", "remote_eval"
   , "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map"
   , "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture"
   , "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">="
@@ -859,6 +859,27 @@ nextConcHandle = atomicModifyIORef' concCounter (\k -> (k + 1, k))
 catchAny :: IO a -> (SomeException -> IO a) -> IO a
 catchAny = catch
 
+prefixLen :: Int -> BS.ByteString
+prefixLen n = BS.pack [ fromIntegral (n `div` 16777216)
+                      , fromIntegral ((n `div` 65536) `mod` 256)
+                      , fromIntegral ((n `div` 256) `mod` 256)
+                      , fromIntegral (n `mod` 256) ]
+
+decodeLen :: BS.ByteString -> Int
+decodeLen bytes =
+  case BS.unpack bytes of
+    [a, b, c, d] -> foldl1 (\x y -> x * 256 + y) (map fromIntegral [a, b, c, d])
+    _ -> 0
+
+recvExactly :: Conn -> Int -> IO BS.ByteString
+recvExactly conn want = go BS.empty
+  where
+    go acc
+      | BS.length acc >= want = return acc
+      | otherwise = do
+          chunk <- recvConn conn 4096
+          if BS.null chunk then return acc else go (acc `BS.append` chunk)
+
 marshalValue :: Value -> IO BS.ByteString
 marshalValue v = return (BL.toStrict (runPut (putValue 0 v)))
 
@@ -1231,6 +1252,24 @@ callBuiltin st bid args
                          Left err -> throwVM err
                          Right val -> return val
                      _ -> throwVM "unmarshal expects one string"
+    "remote_eval" -> case args of
+                       [VStr host, VInt port, VStr source] -> do
+                         opened <- openConn host (fromIntegral port) False
+                         case opened of
+                           Left err -> throwVM err
+                           Right conn -> do
+                             let payload = BS.pack (map (fromIntegral . fromEnum) source)
+                             _ <- sendConn conn (prefixLen (BS.length payload))
+                             _ <- sendConn conn payload
+                             lenBytes <- recvExactly conn 4
+                             let len = decodeLen lenBytes
+                             body <- recvExactly conn len
+                             closeConn conn
+                             r <- unmarshalValue body
+                             case r of
+                               Left err -> throwVM err
+                               Right v -> return v
+                       _ -> throwVM "remote_eval expects (host, port, source)"
     "spawn" -> case args of
                  [f] -> do
                    mv <- newEmptyMVar
@@ -1842,6 +1881,24 @@ plainMethod st recv name args =
                          Left err -> throwVM err
                          Right val -> return val
                      _ -> throwVM "unmarshal expects one string"
+    "remote_eval" -> case args of
+                       [VStr host, VInt port, VStr source] -> do
+                         opened <- openConn host (fromIntegral port) False
+                         case opened of
+                           Left err -> throwVM err
+                           Right conn -> do
+                             let payload = BS.pack (map (fromIntegral . fromEnum) source)
+                             _ <- sendConn conn (prefixLen (BS.length payload))
+                             _ <- sendConn conn payload
+                             lenBytes <- recvExactly conn 4
+                             let len = decodeLen lenBytes
+                             body <- recvExactly conn len
+                             closeConn conn
+                             r <- unmarshalValue body
+                             case r of
+                               Left err -> throwVM err
+                               Right v -> return v
+                       _ -> throwVM "remote_eval expects (host, port, source)"
     "spawn" -> case args of
                  [f] -> do
                    mv <- newEmptyMVar

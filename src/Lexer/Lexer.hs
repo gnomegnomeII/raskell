@@ -181,7 +181,7 @@ lexToken line _ sp s =
       | c == '@' && startsIdent cs ->
           let (name, rest) = spanIdent cs
           in Right (TGlobal ("@" ++ name), rest, 1 + length name, 0)
-      | c == ':' && startsIdent cs && not (startsWith cs ":") ->
+      | c == ':' && sp && startsIdent cs && not (startsWith cs ":") ->
           let (name, rest) = spanIdent cs
           in Right (TSym name, rest, 1 + length name, 0)
       | c == '.' && startsIdent cs ->

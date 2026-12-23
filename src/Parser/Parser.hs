@@ -143,6 +143,51 @@ progParser = do
 
 parseTopDecl :: Parser Top
 parseTopDecl = do
+  isSig <- typeSigAhead
+  if isSig
+    then skipTypeSigLine >> parseTopDecl
+    else parseTopInner
+
+typeSigAhead :: Parser Bool
+typeSigAhead = do
+  toks <- getToks
+  case toks of
+    (t0 : t1 : _) ->
+      return $ case (tKind t0, tKind t1) of
+        (TIdent _, TOp "::") -> True
+        (TUpper _, TOp "::") -> True
+        _ -> False
+    _ -> return False
+
+skipTypeSigLine :: Parser ()
+skipTypeSigLine = do
+  t <- peekTok
+  case tKind t of
+    TNewline -> nextTok >> return ()
+    TEOF -> return ()
+    _ -> nextTok >> skipTypeSigLine
+
+parseGuardClauses :: Int -> [Pattern] -> Parser [Clause]
+parseGuardClauses baseCol pats = do
+  saved <- getToks
+  skipSeps
+  isBar <- atOp "|"
+  if not isBar
+    then setToks saved >> return []
+    else do
+      nextTok
+      skipNL
+      g <- parseExpr
+      eq <- eatOp "="
+      if not eq
+        then failP "expected '=' after guard"
+        else do
+          body <- parseBodyAndWhere (Just baseCol)
+          rest <- parseGuardClauses baseCol pats
+          return (Clause pats (Just g) body : rest)
+
+parseTopInner :: Parser Top
+parseTopInner = do
   isDef <- atIdent "def"
   isClass <- atIdent "class"
   if isDef
@@ -178,8 +223,18 @@ parseTopFuncDef = do
               if null pats
                 then failP "not a function definition"
                 else do
-                  cl <- parseClauseRestAt (Just (tCol t)) pats
-                  return (Bind name Nothing [] [cl])
+                  saved2 <- getToks
+                  skipSeps
+                  isBar <- atOp "|"
+                  if isBar
+                    then do
+                      gcs <- parseGuardClauses (tCol t) pats
+                      return (Bind name Nothing [] gcs)
+                    else do
+                      setToks saved2
+                      cl <- parseClauseRestAt (Just (tCol t)) pats
+                      more <- parseGuardClauses (tCol t) (clPats cl)
+                      return (Bind name Nothing [] (cl : more))
     _ -> failP "not a function definition"
 
 tryInfixNameDef :: String -> Parser (Maybe Bind)
@@ -1304,20 +1359,23 @@ cmpOps = ["==", "/=", "!=", "<=", ">=", "<", ">"]
 parseCmp :: Bool -> Parser Expr
 parseCmp cmd = do
   l <- parseRangeL cmd
-  t <- peekTok
-  case tKind t of
-    TOp op
-      | op `elem` cmpOps -> do
-          nextTok
-          skipNL
-          r <- parseRangeL cmd
-          return (EInfix op l r)
-      | isBacktickOp op -> do
-          nextTok
-          skipNL
-          r <- parseRangeL cmd
-          return (EInfix (stripBackticks op) l r)
-    _ -> return l
+  cmpRest l
+  where
+    cmpRest l = do
+      t <- peekTok
+      case tKind t of
+        TOp op
+          | op `elem` cmpOps -> do
+              nextTok
+              skipNL
+              r <- parseRangeL cmd
+              cmpRest (EInfix op l r)
+          | isBacktickOp op -> do
+              nextTok
+              skipNL
+              r <- parseRangeL cmd
+              cmpRest (EInfix (stripBackticks op) l r)
+        _ -> return l
 
 isBacktickOp :: String -> Bool
 isBacktickOp op = length op > 2 && head op == '`' && last op == '`'

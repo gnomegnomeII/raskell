@@ -19,6 +19,7 @@ import JIT.JIT (enableJIT)
 import Assembler.Assembler hiding (trim)
 import Verify.Verify
 import Web.WebIDE (startWebIDE)
+import Distributed.Node (startNode)
 import Analysis.Stats
 import Check.Lint
 import Control.Exception (SomeException, catch, finally)
@@ -86,6 +87,8 @@ dispatch ["-v"] = putStrLn versionStr
 dispatch ["--repl"] = replLoop
 dispatch ["lsp"] = runLSP
 dispatch ["web"] = startWebIDE 8080
+dispatch ["serve"] = startNode 7070
+dispatch ["serve", portStr] = startNode (read portStr)
 dispatch ["web", portStr] = startWebIDE (read portStr)
 dispatch ["--lsp"] = runLSP
 dispatch ["init"] = initProject "." "app"
