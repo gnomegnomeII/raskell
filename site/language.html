@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raskell - language tour</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <span class="brand"><img src="logo.jpg" alt=""><b>Raskell</b></span>
+  <a href="index.html">Overview</a>
+  <a class="active" href="language.html">Language</a>
+  <a href="toolchain.html">Toolchain</a>
+  <a href="benchmarks.html">Benchmarks</a>
+  <a href="editors.html">Editors</a>
+</nav>
+
+<header>
+  <div>
+    <h1>Language tour</h1>
+    <p>A strict functional language with Haskell's expressions and Ruby's ergonomics.</p>
+  </div>
+</header>
+
+<main>
+
+<section>
+  <h2>A taste</h2>
+<pre><code><span class="com"># functions, guards, pattern matching</span>
+fib n
+  | n <span class="kw">&lt;</span> <span class="num">2</span> = n
+  | otherwise = <span class="fn">fib</span> (n <span class="kw">-</span> <span class="num">1</span>) <span class="kw">+</span> <span class="fn">fib</span> (n <span class="kw">-</span> <span class="num">2</span>)
+
+<span class="fn">puts</span> (<span class="fn">fib</span> <span class="num">25</span>)
+
+<span class="com"># comprehensions and pipelines</span>
+evens = [x | x <span class="kw">&lt;-</span> <span class="num">1</span><span class="kw">..</span><span class="num">100</span>, x <span class="kw">%</span> <span class="num">2</span> <span class="kw">==</span> <span class="num">0</span>]
+total = [<span class="num">1</span><span class="kw">..</span><span class="num">10</span>] <span class="kw">|&gt;</span> <span class="fn">map</span> { |x| x <span class="kw">*</span> x } <span class="kw">|&gt;</span> <span class="fn">sum</span></code></pre>
+</section>
+
+<section>
+  <h2>Values</h2>
+  <p>Int, Float, Bool, String (UTF-8), Symbol, List, Dict, Function, Object, Nil.
+  Literals include <code>0xFF</code>, <code>0b1010</code>, <code>3.14</code>,
+  <code>"text #{interpolated}"</code>, <code>:symbol</code>, <code>[1, 2]</code>,
+  <code>{a: 1}</code>, <code>1..5</code> and <code>1...5</code>.</p>
+</section>
+
+<section>
+  <h2>Patterns and guards</h2>
+<pre><code>sumAll [] = 0
+sumAll [x, ...rest] = x + sumAll rest
+
+describe n = <span class="kw">case</span> n
+<span class="kw">when</span> <span class="num">0</span> <span class="kw">then</span> <span class="str">"zero"</span>
+<span class="kw">when</span> <span class="num">1</span> <span class="kw">then</span> <span class="str">"one"</span>
+<span class="kw">else</span> <span class="str">"many"</span>
+<span class="kw">end</span>
+
+magnitude x
+  | x <span class="kw">&lt;</span> <span class="num">0</span> = <span class="kw">-</span>x
+  | otherwise = x</code></pre>
+</section>
+
+<section>
+  <h2>Classes and objects</h2>
+<pre><code><span class="kw">class</span> <span class="ty">Animal</span>
+  <span class="kw">def</span> init(name)
+    <span class="sym">@name</span> = name
+  <span class="kw">end</span>
+  <span class="kw">def</span> describe
+    <span class="str">"#{<span class="sym">@name</span>} says #{speak}"</span>
+  <span class="kw">end</span>
+<span class="kw">end</span>
+
+<span class="kw">class</span> <span class="ty">Dog</span> <span class="kw">&lt;</span> <span class="ty">Animal</span>
+  <span class="kw">def</span> speak
+    <span class="str">"woof"</span>
+  <span class="kw">end</span>
+<span class="kw">end</span>
+
+puts <span class="ty">Dog</span>.new(<span class="str">"Rex"</span>).describe   <span class="com"># Rex says woof</span></code></pre>
+  <p>Instance variables, inheritance with <code>&lt;</code>, <code>self</code>,
+  field access (<code>p.x</code>), field assignment (<code>p.x = 7</code>) and
+  <code>def x=(v)</code> setters are all core syntax.</p>
+</section>
+
+<section>
+  <h2>Mutability and exceptions</h2>
+<pre><code>countTo n =
+  <span class="kw">mut</span> total = <span class="num">0</span>
+  <span class="kw">for</span> i <span class="kw">in</span> <span class="num">1</span><span class="kw">..</span>n
+    total <span class="kw">:=</span> total <span class="kw">+</span> i
+  <span class="kw">end</span>
+  total
+
+safeDiv a b =
+  <span class="kw">try</span>
+    <span class="kw">if</span> b <span class="kw">==</span> <span class="num">0</span> <span class="kw">then</span> <span class="kw">throw</span> <span class="str">"division by zero"</span> <span class="kw">else</span> a <span class="kw">/</span> b
+  <span class="kw">catch</span> e
+    <span class="num">-1</span>
+  <span class="kw">end</span></code></pre>
+  <p><code>mut</code>/<code>var</code> declare local mutable bindings, <code>:=</code>
+  assigns them, and <code>ref</code>/<code>deref</code>/<code>set_ref</code> give explicit
+  reference cells.</p>
+</section>
+
+<section>
+  <h2>Concurrency</h2>
+<pre><code>ch = channel()
+w = spawn { send ch <span class="str">"hello from a thread"</span> }
+puts (recv ch)
+await w</code></pre>
+  <p>Threads are lightweight: <code>spawn</code> starts a function,
+  <code>await</code> collects its result, and channels pass values between them.
+  A distributed node is available too: <code>raskell serve 7070</code> listens,
+  and <code>remote_eval "127.0.0.1" 7070 "1 + 2"</code> runs code on it and
+  returns the marshalled result.</p>
+</section>
+
+<section>
+  <h2>Modules and packages</h2>
+<pre><code><span class="com"># src/Math.rhs</span>
+<span class="kw">module</span> Math
+pi = <span class="num">3.14159</span>
+square x = x <span class="kw">*</span> x
+
+<span class="com"># src/App.rhs</span>
+<span class="kw">module</span> App
+<span class="kw">import</span> Math
+puts (square <span class="num">5</span>)
+puts pi</code></pre>
+  <p><code>import Name</code> resolves <code>Name.rhs</code>, <code>Name.rk</code>,
+  <code>Name/Main.rhs</code> or <code>Name/mod.rhs</code> relative to the importer.
+  Projects are described by a <code>raskell.rhspkg</code> manifest with custom
+  source extensions and path dependencies.</p>
+</section>
+
+<section>
+  <p class="next">Next: <a href="toolchain.html">the toolchain</a> &rarr;</p>
+</section>
+
+</main>
+
+<footer>
+  MIT licensed. Built in Haskell. Source: <a href="https://github.com/gnomegnomeII/raskell">github.com/gnomegnomeII/raskell</a>
+</footer>
+
+</body>
+</html>

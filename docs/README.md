@@ -16,6 +16,8 @@ Start with these:
   Short version: a list loop went from ~3.4s to ~0.03s once I stopped
   indexing lists by position, and the JIT takes a 2M-iteration loop from
   3.6s to under a second.
+- [DESIGN.md](DESIGN.md) - why Raskell exists, the compilation stages,
+  indentation rules, startup and performance notes.
 - [OBJECT_FORMAT.md](OBJECT_FORMAT.md) - the `.ro` / `.exe` file format.
   It's my own format, and yes, it's still an early one.
 

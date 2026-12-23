@@ -4,76 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Raskell - a strict functional language</title>
-<style>
-  :root {
-    --bg: #0d0b12;
-    --panel: #14111c;
-    --panel2: #1a1624;
-    --ink: #e6e2ef;
-    --dim: #9b93ad;
-    --purple: #a855f7;
-    --purple2: #c084fc;
-    --green: #7ee787;
-    --red: #ff7b72;
-    --blue: #79c0ff;
-    --orange: #ffa657;
-    --border: #241f31;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: radial-gradient(1200px 600px at 50% -100px, #241a38 0%, var(--bg) 60%);
-    color: var(--ink);
-    font: 16px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  }
-  a { color: var(--purple2); text-underline-offset: 3px; }
-  header {
-    display: flex; align-items: center; gap: 18px;
-    max-width: 860px; margin: 0 auto; padding: 48px 24px 8px;
-  }
-  header img { width: 84px; height: 84px; border-radius: 14px; border: 1px solid var(--border); }
-  header h1 { font-size: 42px; margin: 0; letter-spacing: -1px; }
-  header p { margin: 2px 0 0; color: var(--dim); }
-  main { max-width: 860px; margin: 0 auto; padding: 0 24px 80px; }
-  section { margin-top: 46px; }
-  h2 { font-size: 22px; margin: 0 0 14px; color: var(--purple2); }
-  h3 { font-size: 16px; margin: 20px 0 8px; color: var(--ink); }
-  p { color: #cfc9dc; }
-  .lead { font-size: 18px; color: var(--ink); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-  .card {
-    background: linear-gradient(180deg, var(--panel), var(--panel2));
-    border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px;
-  }
-  .card b { color: var(--purple2); display: block; margin-bottom: 6px; }
-  .card span { color: var(--dim); font-size: 14px; }
-  pre {
-    background: #0a0810; border: 1px solid var(--border); border-radius: 10px;
-    padding: 16px 18px; overflow-x: auto; font-size: 14px; line-height: 1.6;
-  }
-  code { font-family: inherit; }
-  .kw { color: var(--red); }
-  .str { color: #a5d6ff; }
-  .num { color: var(--blue); }
-  .ty { color: var(--orange); }
-  .com { color: #8b949e; }
-  .sym { color: #d2a8ff; }
-  .fn { color: var(--green); }
-  table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
-  th { color: var(--dim); font-weight: normal; }
-  td b { color: var(--purple2); }
-  ul { padding-left: 22px; }
-  li { margin: 6px 0; }
-  .pill {
-    display: inline-block; border: 1px solid var(--border); border-radius: 999px;
-    padding: 1px 10px; margin: 0 6px 6px 0; color: var(--dim); font-size: 13px;
-  }
-  footer { max-width: 860px; margin: 0 auto; padding: 24px; color: #6f6880; font-size: 13px; border-top: 1px solid var(--border); }
-  hr { border: 0; border-top: 1px solid var(--border); margin: 40px 0; }
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
+
+<nav>
+  <span class="brand"><img src="logo.jpg" alt=""><b>Raskell</b></span>
+  <a class="active" href="index.html">Overview</a>
+  <a href="language.html">Language</a>
+  <a href="toolchain.html">Toolchain</a>
+  <a href="benchmarks.html">Benchmarks</a>
+  <a href="editors.html">Editors</a>
+</nav>
 
 <header>
   <img src="logo.jpg" alt="Raskell logo">
@@ -88,38 +30,7 @@
 <section>
   <p class="lead">Raskell is a small, fast, actually-shipped language with its own
   compiler, bytecode VM, JIT, optimizer, verifier, assembler, linker, type/effect
-  checker language server and package system. It used to be called RawHaskell.</p>
-</section>
-
-<section>
-  <h2>A taste of the language</h2>
-<pre><code><span class="com"># functions, guards, pattern matching</span>
-fib n
-  | n <span class="kw">&lt;</span> <span class="num">2</span> = n
-  | otherwise = <span class="fn">fib</span> (n <span class="kw">-</span> <span class="num">1</span>) <span class="kw">+</span> <span class="fn">fib</span> (n <span class="kw">-</span> <span class="num">2</span>)
-
-<span class="fn">puts</span> (<span class="fn">fib</span> <span class="num">25</span>)
-
-<span class="com"># comprehensions and pipelines</span>
-evens = [x | x <span class="kw">&lt;-</span> <span class="num">1</span><span class="kw">..</span><span class="num">100</span>, x <span class="kw">%</span> <span class="num">2</span> <span class="kw">==</span> <span class="num">0</span>]
-total = [<span class="num">1</span><span class="kw">..</span><span class="num">10</span>] <span class="kw">|&gt;</span> <span class="fn">map</span> { |x| x <span class="kw">*</span> x } <span class="kw">|&gt;</span> <span class="fn">sum</span>
-
-<span class="com"># classes with real dispatch</span>
-<span class="kw">class</span> <span class="ty">Point</span>
-  <span class="kw">def</span> init(x, y)
-    <span class="sym">@x</span> = x
-    <span class="sym">@y</span> = y
-  <span class="kw">end</span>
-  <span class="kw">def</span> move(dx, dy)
-    <span class="sym">@x</span> = <span class="sym">@x</span> <span class="kw">+</span> dx
-    <span class="sym">@y</span> = <span class="sym">@y</span> <span class="kw">+</span> dy
-    self
-  <span class="kw">end</span>
-<span class="kw">end</span>
-
-p = <span class="ty">Point</span>.new(<span class="num">1</span>, <span class="num">2</span>)
-p.move(<span class="num">3</span>, <span class="num">4</span>)
-<span class="fn">puts</span> p.x</code></pre>
+  checker, language server and package system. It used to be called RawHaskell.</p>
 </section>
 
 <section>
@@ -150,17 +61,17 @@ p.move(<span class="num">3</span>, <span class="num">4</span>)
   <span class="kw">-&gt;</span> Verify       stack-height and bounds checks
   <span class="kw">-&gt;</span> VM           stack machine <span class="com">(+ JIT)</span>
   <span class="kw">-&gt;</span> Linker       .ro objects <span class="kw">-&gt;</span> .exe image</code></pre>
-  <p>The VM is a straightforward stack machine: instructions like <code>push_int</code>,
-  <code>add</code> and <code>call</code> operate on a value stack with an array of locals
-  per frame. Hot functions get compiled to native code at runtime. Objects use a
-  custom binary format with sections, symbols and relocations.</p>
+  <p>The VM is a stack machine: <code>push_int</code>, <code>add</code> and <code>call</code>
+  operate on a value stack with an array of locals per frame. Hot functions are
+  compiled to native code at runtime. Objects use a custom binary format with
+  sections, symbols and relocations.</p>
 </section>
 
 <section>
   <h2>Use cases</h2>
   <ul>
-    <li><b>Scripting with a functional core</b> - short programs, text and data munging, with pattern matching instead of loops.</li>
-    <li><b>Learning language implementation</b> - a complete, readable pipeline: lexer to linker, all in one repo.</li>
+    <li><b>Scripting with a functional core</b> - short programs, text and data munging, pattern matching instead of loops.</li>
+    <li><b>Learning language implementation</b> - a complete pipeline from lexer to linker in one repo.</li>
     <li><b>Embedding</b> - a small VM with region-based memory, usable behind a C ABI.</li>
     <li><b>Language research</b> - record updates, effect rows, gradual typing and error unions are easy to prototype here.</li>
     <li><b>Writing bytecode by hand</b> - the assembler runs <code>.rasm</code> programs directly.</li>
@@ -168,107 +79,7 @@ p.move(<span class="num">3</span>, <span class="num">4</span>)
 </section>
 
 <section>
-  <h2>Benchmarks</h2>
-  <p>Measured on Termux/aarch64 Android, <code>ghc -O2</code>:</p>
-  <table>
-    <tr><th>Workload</th><th>Result</th></tr>
-    <tr><td>List loops (head/tail instead of indexing)</td><td><b>100x</b> faster (3.4 s to 0.03 s)</td></tr>
-    <tr><td>JIT on hot integer functions</td><td><b>13x</b> on a 2M-iteration loop</td></tr>
-    <tr><td>Arena allocator vs region allocator</td><td><b>5.2x</b> (34.3M vs 6.4M allocs/s)</td></tr>
-    <tr><td>Superinstruction fusion</td><td><b>~14%</b> on the interpreter</td></tr>
-  </table>
-</section>
-
-<section>
-  <h2>Quickstart</h2>
-<pre><code><span class="com"># build (needs GHC 9.6+ and OpenSSL dev headers)</span>
-ghc -O2 -isrc -o raskell-bin src/Main/Main.hs -lssl -lcrypto -lsqlite3
-
-<span class="com"># run</span>
-./raskell-bin examples/test2.rhs
-./raskell-bin --repl
-
-<span class="com"># toolchain</span>
-./raskell-bin --typecheck app.rhs
-./raskell-bin --ghc app.rhs        <span class="com"># emit Haskell</span>
-./raskell-bin --c app.rhs          <span class="com"># emit C</span>
-./raskell-bin --asm app.rhs        <span class="com"># emit x86-64 assembly</span>
-./raskell-bin --regs app.rhs       <span class="com"># register IR</span>
-./raskell-bin --verify app.rhs     <span class="com"># bytecode verifier</span>
-./raskell-bin build app.rhs        <span class="com"># app.ro</span>
-./raskell-bin --link app.ro        <span class="com"># app.exe</span>
-./raskell-bin --exe app.rhs        <span class="com"># native ELF binary</span>
-./raskell-bin --jit app.rhs        <span class="com"># with the JIT</span>
-./raskell-bin web                 <span class="com"># browser IDE on :8080</span>
-./raskell-bin lsp                 <span class="com"># language server</span></code></pre>
-  <p>Source files use <code>.rhs</code> or <code>.rk</code>; objects are <code>.ro</code>;
-  linked images are <code>.exe</code>; packages are <code>.rhspkg</code>.</p>
-</section>
-
-<section>
-  <h2>Language tour</h2>
-  <h3>Values</h3>
-  <p>Int, Float, Bool, String (UTF-8), Symbol, List, Dict, Function, Object, Nil.</p>
-  <h3>Patterns and guards</h3>
-<pre><code>sumAll [] = 0
-sumAll [x, ...rest] = x + sumAll rest
-
-describe n = case n
-when 0 then "zero"
-when 1 then "one"
-else "many"
-end</code></pre>
-  <h3>Mutability and exceptions</h3>
-<pre><code>countTo n =
-  mut total = 0
-  for i in 1..n
-    total := total + i
-  end
-  total
-
-safeDiv a b =
-  <span class="kw">try</span>
-    <span class="kw">if</span> b <span class="kw">==</span> <span class="num">0</span> <span class="kw">then</span> <span class="kw">throw</span> <span class="str">"division by zero"</span> <span class="kw">else</span> a <span class="kw">/</span> b
-  <span class="kw">catch</span> e
-    <span class="kw">-1</span>
-  <span class="kw">end</span></code></pre>
-  <h3>Concurrency</h3>
-<pre><code>ch = channel()
-w = spawn { send ch "hello from a thread" }
-puts (recv ch)
-await w</code></pre>
-  <h3>Modules</h3>
-<pre><code><span class="com"># src/Math.rhs</span>
-<span class="kw">module</span> Math
-square x = x * x
-
-<span class="com"># src/App.rhs</span>
-<span class="kw">module</span> App
-<span class="kw">import</span> Math
-puts (square 5)</code></pre>
-</section>
-
-<section>
-  <h2>Editors</h2>
-  <p>
-    <span class="pill">VSCode</span>
-    <span class="pill">Neovim</span>
-    <span class="pill">LazyVim</span>
-    <span class="pill">Vim</span>
-    <span class="pill">Helix</span>
-  </p>
-  <p>Each editor gets syntax highlighting and the Raskell language server:
-  live diagnostics, hover, completion, go-to-definition, rename and formatting.</p>
-</section>
-
-<section>
-  <h2>Status</h2>
-  <p>Raskell is a working alpha. The core is solid - parser, compiler, VM,
-  optimizer, verifier, JIT, assembler, linker, checker, LSP and package system all
-  run real programs and are covered by a golden test suite. Some edges are still
-  rough: the type checker is gradual and forgiving, the C/ASM backends are early,
-  and full source spans in type errors are still on the roadmap. The docs say
-  which is which instead of pretending otherwise.</p>
+  <p class="next">Next: <a href="language.html">the language tour</a> &rarr;</p>
 </section>
 
 </main>
