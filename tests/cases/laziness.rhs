@@ -1,0 +1,3 @@
+thunk = lazy (1 + 2)
+puts (force thunk)
+puts (force thunk)

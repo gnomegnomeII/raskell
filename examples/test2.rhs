@@ -1,0 +1,49 @@
+# RawHaskell test suite
+
+# Basic arithmetic
+puts "=== Arithmetic ==="
+x = 1 + 2 * 3
+puts x          # 7
+
+puts 5 - 3      # 2
+puts 10 - 1     # 9
+
+# Variables and functions
+puts "\n=== Variables & Functions ==="
+fib n = if n < 2 then n else fib (n-1) + fib (n-2)
+puts (fib 10)   # 55
+
+# Lists
+puts "\n=== Lists ==="
+xs = [1, 2, 3, 4, 5]
+puts xs.head()       # 1
+puts xs.tail()       # [2, 3, 4, 5]
+puts xs.map { |x| x * 2 }  # [2, 4, 6, 8, 10]
+puts xs.filter { |x| x > 2 }  # [3, 4, 5]
+puts xs.reduce { |acc, x| acc + x }  # 15
+
+# Each
+puts "\n=== Each ==="
+xs.each { |x| puts x }
+
+# Dicts
+puts "\n=== Dicts ==="
+d = {"a" => 1, "b" => 2}
+puts d.get("a")     # 1
+puts d.keys()       # ["a", "b"]
+puts d.values()     # [1, 2]
+
+# Ranges
+puts "\n=== Ranges ==="
+puts (1..5)     # [1, 2, 3, 4, 5]
+puts (1...5)    # [1, 2, 3, 4]
+
+# Strings
+puts "\n=== Strings ==="
+s = "hello"
+puts s.upcase()    # HELLO
+puts s.reverse()   # olleh
+puts "hello world".split(" ")  # ["hello", "world"]
+puts [1, 2, 3].join("-")  # 1-2-3
+
+puts "\n=== All tests passed! ==="

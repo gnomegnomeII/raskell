@@ -1,0 +1,14 @@
+countTo n =
+  mut total = 0
+  for i in 1..n
+    total := total + i
+  end
+  total
+puts (countTo 10)
+x = 1
+x := x + 41
+puts x
+r = ref 10
+puts (deref r)
+set_ref r 99
+puts (deref r)

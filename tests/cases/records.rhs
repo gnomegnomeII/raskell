@@ -1,0 +1,5 @@
+p = { name: "bob", age: 20 }
+q = { ..p, age: 21 }
+puts q.name
+puts q.age
+puts p.age

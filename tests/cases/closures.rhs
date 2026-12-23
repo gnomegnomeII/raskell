@@ -1,0 +1,6 @@
+makeAdder n = { |x| x + n }
+add5 = makeAdder 5
+puts (add5 10)
+compose f g = { |x| f (g x) }
+h = compose { |x| x * 2 } { |x| x + 1 }
+puts (h 10)

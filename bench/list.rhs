@@ -1,0 +1,5 @@
+xs = 1..20000
+evens = [x | x <- xs, x % 2 == 0]
+squares = evens.map { |x| x * x }
+total = squares.reduce { |a, b| a + b }
+puts total

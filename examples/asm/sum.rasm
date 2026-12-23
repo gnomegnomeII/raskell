@@ -1,0 +1,24 @@
+# sum of 1..10 written in Raskell assembly
+push_int 0
+store_local 0
+push_int 1
+store_local 1
+label loop
+load_local 1
+push_int 10
+le
+jump_if_false done
+load_local 0
+load_local 1
+add
+store_local 0
+load_local 1
+push_int 1
+add
+store_local 1
+jump loop
+label done
+load_local 0
+write 1
+push_nil
+return

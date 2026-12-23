@@ -1,0 +1,6 @@
+s = "hello world"
+puts s.upcase
+puts s.split(" ")
+puts (s.replace("o", "0"))
+puts "abc" ++ "def"
+puts "x = #{1 + 1}"

@@ -1,0 +1,3 @@
+module Str
+
+shout s = s.upcase() ++ "!"

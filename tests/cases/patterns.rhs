@@ -1,0 +1,11 @@
+first [x, ...] = x
+sumAll [] = 0
+sumAll [x, ...rest] = x + sumAll rest
+puts (first [10, 20, 30])
+puts (sumAll [1, 2, 3, 4])
+switch 0 = "zero"
+switch 1 = "one"
+switch _ = "many"
+puts (switch 0)
+puts (switch 1)
+puts (switch 9)

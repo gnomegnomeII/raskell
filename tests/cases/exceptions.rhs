@@ -1,0 +1,9 @@
+safeDiv a b =
+  try
+    if b == 0 then throw "division by zero" else a / b
+  catch e
+    -1
+  end
+puts (safeDiv 10 2)
+puts (safeDiv 10 0)
+puts "still running"

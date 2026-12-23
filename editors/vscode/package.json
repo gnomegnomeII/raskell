@@ -1,0 +1,31 @@
+{
+  "name": "raskell",
+  "displayName": "Raskell",
+  "description": "Raskell language support: syntax highlighting and LSP diagnostics",
+  "version": "0.1.0",
+  "publisher": "raskell",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:raskell"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "raskell",
+        "aliases": ["Raskell", "raskell"],
+        "extensions": [".rhs", ".rk"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "raskell",
+        "scopeName": "source.raskell",
+        "path": "./syntaxes/raskell.tmLanguage.json"
+      }
+    ]
+  }
+}

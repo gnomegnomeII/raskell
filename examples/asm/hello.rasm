@@ -1,0 +1,9 @@
+# hello from the Raskell assembler
+push_str "hello from rasm"
+write 1
+push_int 1
+push_int 2
+add
+write 1
+push_nil
+return

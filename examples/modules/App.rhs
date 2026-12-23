@@ -1,0 +1,7 @@
+module App
+import Math
+import Str
+
+puts (square 5)
+puts (cube 3)
+puts (shout "hello")

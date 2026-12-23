@@ -1,0 +1,10 @@
+*.hi
+*.o
+rawhaskell-bin
+raskell-bin
+.native
+*.native
+*.ro
+*.exe
+.raskell-cache/
+dist-newstyle/

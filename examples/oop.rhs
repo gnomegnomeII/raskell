@@ -1,0 +1,21 @@
+class Point
+  def init(x, y)
+    @x = x
+    @y = y
+  end
+  def move(dx, dy)
+    @x = @x + dx
+    @y = @y + dy
+    self
+  end
+  def to_s
+    "Point(#{@x}, #{@y})"
+  end
+end
+
+p = Point.new(1, 2)
+puts p.to_s
+p.move(3, 4)
+puts p.to_s
+p.x = 100
+puts p.x

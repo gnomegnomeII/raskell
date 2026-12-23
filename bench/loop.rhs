@@ -1,0 +1,9 @@
+sumTo n =
+  mut total = 0
+  mut i = 1
+  while i <= n
+    total := total + i
+    i := i + 1
+  end
+  total
+puts (sumTo 2000000)

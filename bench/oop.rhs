@@ -1,0 +1,17 @@
+class Acc
+  def init()
+    @n = 0
+  end
+  def add(x)
+    @n = @n + x
+    self
+  end
+  def total()
+    @n
+  end
+end
+a = Acc.new()
+for i in 1..20000
+  a.add(i)
+end
+puts a.total()
