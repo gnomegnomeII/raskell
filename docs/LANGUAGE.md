@@ -129,11 +129,15 @@ Method call with no parens works when an argument follows: `xs.map f`.
 
 ## Classes & Objects
 
-```
+Classes are declared with `class ... end`:
+
+```haskell
 class Point
+  attr label
   def init(x, y)
     @x = x
     @y = y
+    @label = "point"
   end
   def move(dx, dy)
     @x = @x + dx
@@ -146,24 +150,108 @@ class Point
 end
 
 p = Point.new(1, 2)
-p.move(3, 4)
-puts p.to_s        -- Point(4, 6)
-p.x = 100          -- field assignment
-puts p.x
+puts p.move(3, 4).to_s    -- Point(4, 6)
+puts p.label             -- point
+p.x = 100                -- field assignment
+puts p.x                 -- 100
+puts Point.class_name    -- Point
 ```
 
-Inheritance:
+- `Point.new(args...)` allocates an object and calls `init` with the object
+  as `self`. Whatever `init` returns is ignored; `new` returns the object.
+- `@x` is an instance variable. Inside a method it means `self.x`, and
+  `@x = v` means `self.x = v`.
+- `self` is bound in every method, so a method can return it for chaining.
+- An object's fields are just a name/value table. Any field can be read or
+  written directly (`p.x`, `p.x = 100`), declared or not.
+- `attr name, age` declares getter and setter methods for those fields.
+- Parens are optional when the arguments are unambiguous: `p.move 10, 20`
+  works as well as `p.move(10, 20)`.
+- Inside a method, a bare name that isn't a local, global, function or
+  builtin falls back to a call on `self`: `hello` means `self.hello`.
 
+```haskell
+class Greeter
+  def hello
+    "hello"
+  end
+  def greet
+    hello ++ "!"
+  end
+end
+
+puts Greeter.new.greet   -- hello!
 ```
+
+Methods can also be defined on the class itself. They receive the class as
+`self`, so they work as long as they don't touch instance variables:
+
+```haskell
+class Math
+  def square(n)
+    n * n
+  end
+end
+puts Math.square(4)      -- 16
+```
+
+`puts p` prints `<Point object>`; `to_s` is an ordinary method you define
+and call yourself (`p.to_s`), it isn't used automatically by `puts` or by
+string interpolation.
+
+`def x=(v)` is the setter syntax, but property assignment currently stores
+the field directly instead of calling it:
+
+```haskell
+class Box
+  def init
+    @v = 0
+  end
+  def v
+    @v
+  end
+  def v=(x)
+    @v = x * 10
+  end
+end
+
+b = Box.new
+b.v = 7
+puts b.v      -- 7, not 70: the assignment wrote the field itself
+```
+
+One more rough edge: an `attr` getter on a field that was never assigned
+recurses instead of returning `nil`, so assign the ivar in `init` (or don't
+use `attr` for it).
+
+### Inheritance
+
+```haskell
+class Animal
+  def init(name)
+    @name = name
+  end
+  def speak
+    "..."
+  end
+  def describe
+    "#{@name} says #{speak}"
+  end
+end
+
 class Dog < Animal
   def speak
     "woof"
   end
 end
+
+puts Dog.new("Rex").describe   -- Rex says woof
 ```
 
-`attr name, age` declares field accessors. Bare calls inside methods dispatch
-to `self` (`speak` calls `self.speak`).
+`class Dog < Animal` sets `Animal` as the parent. Method and `init` lookup
+walk the parent chain, so `Dog.new` uses `Animal`'s `init` and `describe`,
+and `speak` is overridden. There is no `super` yet. `examples/inherit.rhs`
+has the longer version with two subclasses.
 
 ## Patterns
 
@@ -192,6 +280,81 @@ sumAll [x, ...rest] = x + sumAll rest
 |>                   pipe
 $                    application
 =  += -= *= %=       assignment
+```
+
+## Exceptions
+
+`try ... end` catches a runtime error and binds its message:
+
+```haskell
+safeDiv a b =
+  try
+    if b == 0 then throw "division by zero" else a / b
+  catch e
+    -1
+  end
+
+puts (safeDiv 10 2)   -- 5
+puts (safeDiv 10 0)   -- -1
+```
+
+`rescue` is a synonym for `catch`, and `begin ... end` is the same block
+without the `try` keyword:
+
+```haskell
+begin
+  raise "raised by raise"
+rescue err
+  puts err              -- raised by raise
+end
+```
+
+The handler receives the message as a string. `throw 42` arrives as `"42"`
+because the value is shown first, and `raise` is the same as `throw` for a
+string message. With no variable after `catch`/`rescue` the message is
+bound as `err`. An uncaught throw prints `error: <message>` and exits with
+status 1. Nested try blocks work; a throw in a handler is caught by the
+next outer block.
+
+## Mutability
+
+Bindings are rebindable with `=` by default. `mut` and `var` declare
+locals explicitly, and `:=` assigns in place:
+
+```haskell
+countTo n =
+  mut total = 0
+  for i in 1..n
+    total := total + i
+  end
+  total
+
+puts (countTo 10)   -- 55
+
+x = 10
+x := 20             -- := works on plain bindings too
+puts x              -- 20
+```
+
+`var name = value` is the plain declaration form and `mut name = value`
+marks the local mutable. Inside a function body both behave like ordinary
+locals. (`+=`, `-=`, `*=`, `%=`, `/=` are shorthand for `x := x op ...`.)
+One quirk: at the top level, a `mut`/`var` declaration is not visible to
+later top-level statements until it has been assigned again (with `=` or
+`:=`); inside a function it works as you'd expect.
+
+Refs are explicit mutable cells, and can be shared with closures:
+
+```haskell
+r = ref 10
+puts (deref r)     -- 10
+set_ref r 99
+puts (deref r)     -- 99
+
+bump = { |r| set_ref r (deref r + 1) }
+bump r
+bump r
+puts (deref r)     -- 101
 ```
 
 ## Comments
@@ -242,9 +405,43 @@ value = force thunk
 
 Strict by default; `lazy` wraps an expression in a thunk, `force` runs it.
 
+## Concurrency & Distribution
+
+`spawn` runs a function on another thread, `await` waits for it, and
+channels pass values between threads:
+
+```haskell
+ch = channel()
+w = spawn { send ch (41 + 1) }
+puts (recv ch)     -- 42
+puts (await w)     -- 42
+```
+
+`raskell serve [port]` starts an eval node and
+`remote_eval host port source` runs a source string on it. See
+[CONCURRENCY.md](CONCURRENCY.md) for threads, channels, the node protocol,
+and what values can cross a process boundary.
+
 ## VM Assembly
 
-Raskell's VM has its own assembly language (`.rasm`):
+Raskell's VM has its own assembly language (`.rasm`). One instruction per
+line; `#` starts a comment (a line whose first non-space character is `;`
+is skipped too). Strings are quoted, and labels are plain names used as
+jump targets:
+
+```
+# hello from the Raskell assembler
+push_str "hello from rasm"
+write 1
+push_int 1
+push_int 2
+add
+write 1
+push_nil
+return
+```
+
+A loop, summing 1..10:
 
 ```
 # sum of 1..10
@@ -273,32 +470,70 @@ push_nil
 return
 ```
 
+The instruction set, grouped roughly:
+
+| group | instructions |
+|---|---|
+| constants | `push_int n`, `push_float d`, `push_str "s"`, `push_sym s`, `push_bool b`, `push_nil`, `push_func n`, `push_builtin n`, `push_closure n k` |
+| variables | `load_local n`, `store_local n`, `load_local_ref n`, `load_capture n`, `store_capture n`, `load_capture_ref n`, `load_global n`, `store_global n`, `box_local n`, `make_cell_local n`, `prepend_local n` |
+| stack | `pop`, `dup`, `swap` |
+| calls | `call n`, `tail_call n`, `return` |
+| jumps | `label name`, `jump name`, `jump_if_false name`, `jump_if_true name` |
+| arithmetic | `add`, `sub`, `mul`, `div`, `mod`, `pow`, `neg` |
+| comparison | `eq`, `ne`, `lt`, `gt`, `le`, `ge` |
+| logic | `not` |
+| lists & dicts | `make_list n`, `make_dict n`, `index`, `store_index`, `head`, `tail`, `length`, `reverse_list`, `range b`, `list_len_eq n`, `list_len_at_least n`, `slice_from n`, `is_nonempty` |
+| strings | `concat`, `to_s` |
+| output | `write n`, `write0 n` |
+| methods | `method "name" n` |
+| refs | `deref` |
+| errors | `fail "message"` |
+
+`write n` prints the top `n` values on one line, space separated, with a
+newline; `write0 n` is the same without the newline. `--run-asm` executes a
+file with a fresh VM (64 local slots).
+
 ```
 raskell --run-asm prog.rasm   # execute
 raskell --assemble prog.rasm  # disassemble, encode to hex, verify roundtrip
 raskell --encode prog.rasm    # print the binary encoding as hex
 ```
 
+`examples/asm/hello.rasm` and `examples/asm/sum.rasm` are the two files
+above; the sum one prints `55`.
+
 ## Toolchain
 
 ```bash
 raskell file.rhs              # run
 raskell --repl                # interactive
+raskell --eval '<source>'      # run a source string
+raskell -                     # read a program from stdin
 raskell --ast file.rhs        # print AST
 raskell --hir file.rhs        # print HIR
 raskell --typecheck file.rhs  # type/effect check
+raskell --tokens file.rhs     # dump lexer tokens
+raskell --verify file.rhs     # verify the generated bytecode
+raskell --regs file.rhs       # show lowered virtual/physical registers
 raskell --ghc file.rhs        # emit GHC Haskell
 raskell --lir file.rhs        # emit LIR
 raskell --c file.rhs          # emit C
 raskell --asm file.rhs        # emit x86-64 assembly
 raskell --bc file.rhs         # dump bytecode
+raskell stats file.rhs        # AST statistics
+raskell lint file.rhs         # static checks
 raskell build file.rhs        # produce file.ro
 raskell --link file.ro        # produce file.exe
 raskell file.exe             # run linked image
 raskell --exe file.rhs       # native executable (file.native)
 raskell --jit file.rhs       # run with the JIT enabled
 raskell lsp                 # language server (JSON-RPC over stdio)
+raskell web [port]          # web IDE (default 8080)
+raskell serve [port]        # eval node for remote_eval (default 7070)
 raskell init [dir] [name]    # start a project
 raskell run                 # run the project entry
 raskell check               # type check the project
 ```
+
+The editor setups, the language server's capabilities, and the web IDE are
+described in [EDITORS.md](EDITORS.md).

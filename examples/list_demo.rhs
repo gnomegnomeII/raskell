@@ -1,0 +1,48 @@
+import ../stdlib/list
+
+# A tour of the List package: every helper with a small example.
+
+puts (headOr 0 [])
+puts (headOr 0 [1, 2, 3])
+puts (lastOr 9 [1, 2, 3])
+puts (lastOr 9 [])
+
+puts (find { |x| x > 2 } [1, 2, 3, 4])
+puts (find { |x| x > 9 } [1, 2])
+puts (findIndex { |x| x == 3 } [1, 2, 3, 4])
+puts (findIndex { |x| x == 9 } [1, 2])
+puts (indexWhere { |x| x % 2 == 0 } [1, 3, 4, 6])
+
+puts (takeWhile2 { |x| x < 4 } [1, 2, 3, 4, 1])
+puts (dropWhile2 { |x| x < 4 } [1, 2, 3, 4, 1])
+puts (span2 { |x| x < 3 } [1, 2, 3, 4])
+puts (partition2 { |x| x % 2 == 0 } [1, 2, 3, 4, 5, 6])
+
+puts (deleteFirst 3 [1, 3, 2, 3])
+puts (deleteFirst 9 [1, 2])
+puts (insertAt 2 99 [1, 2, 3])
+puts (insertAt 10 99 [1, 2])
+puts (insertAt 0 0 [1, 2])
+puts (removeAt 1 [1, 2, 3])
+puts (removeAt 9 [1, 2])
+
+puts (intercalate ", " ["a", "b", "c"])
+puts (intercalate [0] [[1], [2, 3], [4]])
+puts (transpose2 [[1, 2, 3], [4, 5, 6]])
+puts (transpose2 [[1, 2], [3], [4, 5, 6]])
+puts (transpose2 [])
+puts (zip3 [1, 2, 3] [4, 5] [6, 7, 8])
+
+puts (foldl1 { |a, b| a - b } [10, 3, 2])
+puts (foldl1 { |a, b| a + b } [])
+puts (maximumBy { |x| 0 - x } [5, 1, 9, 3])
+puts (maximumBy { |x| x } [])
+puts (minimumBy { |x| 0 - x } [5, 1, 9, 3])
+
+puts (tails [1, 2, 3])
+puts (inits [1, 2, 3])
+puts (permutations [1, 2, 3])
+puts (permutations [])
+puts (isSortedBy { |x| x } [1, 2, 2, 5])
+puts (isSortedBy { |x| x } [1, 4, 2])
+puts (isSortedBy { |x| x } [])

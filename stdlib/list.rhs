@@ -1,0 +1,83 @@
+module List
+
+# List utilities package for Raskell.
+# Helpers that complement the builtins (map, filter, reduce, zip, take, drop,
+# sort, reverse, ...). Functions returning an optional element use nil.
+
+headOr default xs = if length xs == 0 then default else head xs
+
+lastOr default xs = if length xs == 0 then default else last xs
+
+find p [] = nil
+find p [x, ...xs] = if p x then x else find p xs
+
+findIndex p xs = findIndexFrom p xs 0
+
+findIndexFrom p [] _ = 0 - 1
+findIndexFrom p [x, ...xs] i = if p x then i else findIndexFrom p xs (i + 1)
+
+indexWhere p xs = findIndex p xs
+
+# takeWhile2 / dropWhile2 / span2 use the *prefix* semantics of Haskell,
+# unlike the prelude's takeWhile (which filters).
+
+takeWhile2 p [] = []
+takeWhile2 p [x, ...xs] = if p x then [x] ++ takeWhile2 p xs else []
+
+dropWhile2 p [] = []
+dropWhile2 p [x, ...xs] = if p x then dropWhile2 p xs else [x] ++ xs
+
+span2 p xs = [takeWhile2 p xs, dropWhile2 p xs]
+
+partition2 p xs = [[x | x <- xs, p x], [x | x <- xs, if p x then false else true]]
+
+deleteFirst v [] = []
+deleteFirst v [x, ...xs] = if x == v then xs else [x] ++ deleteFirst v xs
+
+insertAt i v xs =
+  let j = clamp i 0 (length xs)
+  in take j xs ++ [v] ++ drop j xs
+
+removeAt i xs =
+  if i < 0 || i >= length xs then xs else take i xs ++ drop (i + 1) xs
+
+intercalate sep [] = []
+intercalate sep [xs] = xs
+intercalate sep [xs, ...rest] = xs ++ sep ++ intercalate sep rest
+
+# Transpose a (possibly ragged) list of lists.
+transpose2 [] = []
+transpose2 xss =
+  let rows = [r | r <- xss, length r > 0]
+  in if length rows == 0
+       then []
+       else [[head r | r <- rows]] ++ transpose2 [tail r | r <- rows]
+
+zip3 [] _ _ = []
+zip3 _ [] _ = []
+zip3 _ _ [] = []
+zip3 [x, ...xs] [y, ...ys] [z, ...zs] = [[x, y, z]] ++ zip3 xs ys zs
+
+foldl1 f [] = nil
+foldl1 f [x, ...xs] = foldl f x xs
+
+maximumBy f [] = nil
+maximumBy f [x, ...xs] = foldl (maxOn f) x xs
+
+maxOn f best y = if f y > f best then y else best
+
+minimumBy f [] = nil
+minimumBy f [x, ...xs] = foldl (minOn f) x xs
+
+minOn f best y = if f y < f best then y else best
+
+tails xs = [drop k xs | k <- 0..length xs]
+
+inits xs = [take k xs | k <- 0..length xs]
+
+permutations [] = [[]]
+permutations xs = [[x] ++ p | x <- xs, p <- permutations (deleteFirst x xs)]
+
+isSortedBy f [] = true
+isSortedBy f [_] = true
+isSortedBy f [a, b, ...rest] = f a <= f b && isSortedBy f ([b] ++ rest)

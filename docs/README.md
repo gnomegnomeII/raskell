@@ -8,6 +8,10 @@ Start with these:
 
 - [LANGUAGE.md](LANGUAGE.md) - the language itself: syntax, types, modules,
   the assembler, and the CLI. If you read one file, read this one.
+- [CONCURRENCY.md](CONCURRENCY.md) - threads (`spawn`/`await`), channels,
+  the `serve` eval node, `remote_eval`, and the value codec.
+- [EDITORS.md](EDITORS.md) - the Vim/Neovim/LazyVim/VSCode setups, what the
+  language server supports, and the `raskell web` IDE.
 - [BENCHMARKS.md](BENCHMARKS.md) - what I measured and on what hardware.
   Short version: a list loop went from ~3.4s to ~0.03s once I stopped
   indexing lists by position, and the JIT takes a 2M-iteration loop from
@@ -16,7 +20,8 @@ Start with these:
   It's my own format, and yes, it's still an early one.
 
 There are also per-editor notes under `editors/` (Vim, Neovim/LazyVim,
-VSCode) if you want highlighting and diagnostics while you write code.
+VSCode) if you want highlighting and diagnostics while you write code;
+[EDITORS.md](EDITORS.md) summarizes them.
 
 ## Where things actually stand
 

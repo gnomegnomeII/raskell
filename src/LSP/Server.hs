@@ -4,8 +4,8 @@ import LSP.JSON
 import Parser.Parser (parseProgram)
 import Session.Session (checkSourceWithPrelude)
 import Lexer.Lexer (Tok (..), TokKind (..), lexAll)
-import Data.List (isPrefixOf, findIndex)
-import Data.Char (isDigit, isSpace)
+import Data.List (isPrefixOf, findIndex, dropWhileEnd)
+import Data.Char (isDigit, isSpace, isAlpha)
 import System.IO (hFlush, hSetBinaryMode, stdin, stdout, hSetBuffering, BufferMode (..))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC
@@ -97,7 +97,8 @@ handleMethod method msg st =
       respond reqId (JObj
         [ ("capabilities", JObj
             [ ("textDocumentSync", JNum 1)
-            , ("documentFormattingProvider", JBool False)
+            , ("documentFormattingProvider", JBool True)
+            , ("renameProvider", JBool True)
             , ("hoverProvider", JBool True)
             , ("definitionProvider", JBool True)
             , ("completionProvider", JObj [("triggerCharacters", JArr [JStr "."])])
@@ -168,6 +169,22 @@ handleMethod method msg st =
                 ]
               Nothing -> JNull
         Nothing -> respond (jLookup "id" msg) JNull
+      return (Just st)
+    "textDocument/rename" -> do
+      let uri = fromMaybeStr "" (jLookupPath ["params", "textDocument", "uri"] msg)
+          pos = jLookupPath ["params", "position"] msg
+          line = maybe 0 id (pos >>= jLookup "line" >>= jInt)
+          char = maybe 0 id (pos >>= jLookup "character" >>= jInt)
+          newName = fromMaybeStr "" (jLookupPath ["params", "newName"] msg)
+      case lookup uri (ssDocuments st) of
+        Just text -> respond (jLookup "id" msg) (renameEdit text uri line char newName)
+        Nothing -> respond (jLookup "id" msg) JNull
+      return (Just st)
+    "textDocument/formatting" -> do
+      let uri = fromMaybeStr "" (jLookupPath ["params", "textDocument", "uri"] msg)
+      case lookup uri (ssDocuments st) of
+        Just text -> respond (jLookup "id" msg) (JArr [formattingEdit text])
+        Nothing -> respond (jLookup "id" msg) (JArr [])
       return (Just st)
     "textDocument/completion" -> do
       let uri = fromMaybeStr "" (jLookupPath ["params", "textDocument", "uri"] msg)
@@ -295,15 +312,15 @@ wordAt text line char =
   case drop line (lines text) of
     (l : _) ->
       let before = take char l
-          start = length (takeWhile isWordChar (reverse before))
           after = drop char l
           endPart = takeWhile isWordChar after
           prefix = reverse (takeWhile isWordChar (reverse before))
       in prefix ++ endPart
     [] -> ""
-  where
-    isWordChar c = c == '_' || c == '?' || c == '!' || c == '.'
-      || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+
+isWordChar :: Char -> Bool
+isWordChar c = c == '_' || c == '?' || c == '!' || c == '.'
+  || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 
 findDefinition :: String -> String -> Maybe (Int, Int)
 findDefinition text name
@@ -324,19 +341,89 @@ findDefinition text name
     isWord c = c == '_' || c == '?' || c == '!' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
     isSpace c = c == ' ' || c == '\t'
 
-completionItems :: String -> [String]
-completionItems text = unique (keywords ++ identifiers)
+renameEdit :: String -> String -> Int -> Int -> String -> JSON
+renameEdit text uri line char newName
+  | null word = JNull
+  | word `elem` raskellKeywords = JNull
+  | not (validName newName) = JNull
+  | Nothing <- findDefinition text word = JNull
+  | otherwise = JObj [ ("changes", JObj [ (uri, JArr edits) ]) ]
   where
-    keywords =
-      [ "if", "then", "else", "case", "of", "let", "in", "where", "def", "end"
-      , "do", "while", "for", "unless", "class", "module", "import", "mut", "var"
-      , "try", "catch", "throw", "lazy", "force", "return", "when", "rescue"
-      , "begin", "attr", "self"
-      , "puts", "print", "map", "filter", "reduce", "each", "head", "tail"
-      , "length", "reverse", "sort", "sum", "join", "split", "upcase", "downcase"
-      , "strip", "zip", "flatten", "dict_from", "to_a", "sha256", "base64_encode"
-      , "json_parse", "json_encode", "sqlite_open", "sqlite_query", "http_get"
-      ]
+    word = wordAt text line char
+    edits =
+      [ JObj
+          [ ("range", JObj
+              [ ("start", JObj [("line", JNum (fromIntegral l)), ("character", JNum (fromIntegral c))])
+              , ("end", JObj [("line", JNum (fromIntegral l)), ("character", JNum (fromIntegral (c + length word)))])
+              ])
+          , ("newText", JStr newName)
+          ]
+      | (l, c) <- documentOccurrences text word ]
+    validName (c : cs) =
+      (c == '_' || isAlpha c) && all (\x -> isWordChar x && x /= '.') cs && (c : cs) `notElem` raskellKeywords
+    validName [] = False
+
+documentOccurrences :: String -> String -> [(Int, Int)]
+documentOccurrences text name =
+  [ (n, col) | (n, line) <- zip [0 ..] (lines text), col <- lineOccurrences name line ]
+
+lineOccurrences :: String -> String -> [Int]
+lineOccurrences name = go 0 Nothing
+  where
+    go _ _ [] = []
+    go col prev s@(c : cs)
+      | name `isPrefixOf` s
+      , maybe True (not . isWordChar) prev
+      , afterOk (drop (length name) s) = col : go (col + 1) (Just c) cs
+      | otherwise = go (col + 1) (Just c) cs
+      where
+        afterOk (n : _) = not (isWordChar n)
+        afterOk [] = True
+
+formattingEdit :: String -> JSON
+formattingEdit text = JObj
+  [ ("range", JObj
+      [ ("start", JObj [("line", JNum 0), ("character", JNum 0)])
+      , ("end", JObj [("line", JNum (fromIntegral el)), ("character", JNum (fromIntegral ec))])
+      ])
+  , ("newText", JStr (formatDocument text))
+  ]
+  where
+    (el, ec) = endPosition text
+
+endPosition :: String -> (Int, Int)
+endPosition text =
+  let ls = splitLines text
+  in (length ls - 1, length (last ls))
+  where
+    splitLines s = case break (== '\n') s of
+      (l, []) -> [l]
+      (l, _ : rest) -> l : splitLines rest
+
+formatDocument :: String -> String
+formatDocument text =
+  case dropWhileEnd null (map tidy (lines text)) of
+    [] -> ""
+    ls -> unlines ls
+  where
+    tidy = dropWhileEnd isSpace . concatMap expandTab
+    expandTab c = if c == '\t' then "  " else [c]
+
+raskellKeywords :: [String]
+raskellKeywords =
+  [ "if", "then", "else", "case", "of", "let", "in", "where", "def", "end"
+  , "do", "while", "for", "unless", "class", "module", "import", "mut", "var"
+  , "try", "catch", "throw", "lazy", "force", "return", "when", "rescue"
+  , "begin", "attr", "self"
+  , "puts", "print", "map", "filter", "reduce", "each", "head", "tail"
+  , "length", "reverse", "sort", "sum", "join", "split", "upcase", "downcase"
+  , "strip", "zip", "flatten", "dict_from", "to_a", "sha256", "base64_encode"
+  , "json_parse", "json_encode", "sqlite_open", "sqlite_query", "http_get"
+  ]
+
+completionItems :: String -> [String]
+completionItems text = unique (raskellKeywords ++ identifiers)
+  where
     identifiers = unique (concatMap wordsOfIdent (lines text))
     wordsOfIdent line = filter isIdent (map (filter isIdentChar) (splitOnSpace line))
     splitOnSpace = words

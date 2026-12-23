@@ -18,6 +18,7 @@ import Module.Modules hiding (trim)
 import JIT.JIT (enableJIT)
 import Assembler.Assembler hiding (trim)
 import Verify.Verify
+import Compiler.RegLower (lowerCode, renderLowered)
 import Web.WebIDE (startWebIDE)
 import Distributed.Node (startNode)
 import Analysis.Stats
@@ -114,6 +115,7 @@ dispatch ["--lir", file] = withCheckedHIR file (putStr . emitLIR . lowerHIR)
 dispatch ["--c", file] = withCheckedHIR file (putStr . emitC . lowerHIR)
 dispatch ["--asm", file] = withCheckedHIR file (putStr . emitASM . lowerHIR)
 dispatch ["--verify", file] = withProg file verifyFile
+dispatch ["--regs", file] = dumpRegs file
 dispatch ["--bc", file] = dumpBytecode file
 dispatch ["--dump", file] = dumpBytecode file
 dispatch ["stats", file] = withProg file (\prog -> putStr (renderStats (computeStats prog)))
@@ -330,6 +332,18 @@ verifyFile prog = do
       if null (verifyProgram codesArr)
         then return ()
         else exitFailure
+
+dumpRegs :: String -> IO ()
+dumpRegs file = do
+  src <- readSourceFile file
+  sess <- emptySession
+  case compileSource sess src of
+    Left e -> putErrorExit e
+    Right (cr, _) -> do
+      let codesMap = crCodes cr
+      mapM_ (\i -> do
+               let code = codesMap Map.! i
+               putStr (renderLowered (codeName code) (lowerCode code))) [0 .. crNextCode cr - 1]
 
 dumpBytecode :: String -> IO ()
 dumpBytecode file = do

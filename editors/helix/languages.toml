@@ -1,0 +1,18 @@
+# Raskell for Helix. Append this to ~/.config/helix/languages.toml
+# (or merge it into an existing file).
+
+[language-server.raskell]
+command = "raskell"
+args = ["lsp"]
+
+[[language]]
+name = "raskell"
+scope = "source.raskell"
+file-types = ["rhs", "rk"]
+roots = ["raskell.rhspkg", "raskell.toml"]
+comment-token = "#"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["raskell"]
+# There is no tree-sitter-raskell grammar yet, so reuse the Haskell grammar
+# for highlighting. The LSP still gets the `raskell` language id.
+grammar = "haskell"

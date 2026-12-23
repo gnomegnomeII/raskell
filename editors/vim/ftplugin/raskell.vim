@@ -6,5 +6,7 @@ setlocal suffixesadd=.rhs,.rk
 
 if executable('raskell')
   setlocal makeprg=raskell\ --typecheck\ %
-  setlocal errorformat=%f:%l:%c:\ error:\ %m,error:\ %m
+  " raskell reports errors as `error: line N: message`; keep a
+  " file:line:col form first for compiler-style output.
+  setlocal errorformat=%f:%l:%c:\ error:\ %m,error:\ line\ %l:\ %m,error:\ %m
 endif

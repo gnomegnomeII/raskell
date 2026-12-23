@@ -1,0 +1,131 @@
+module Math
+
+# Numeric helpers package for Raskell.
+# Note: Raskell functions cannot close over module-level value bindings, so
+# constants like pi are inlined (or exposed as constant functions such as pi2).
+
+pi2 _ = 3.141592653589793
+
+e2 _ = 2.718281828459045
+
+exp2 x = 2.718281828459045 ** x
+
+# Natural logarithm via range reduction to [1, 2) and the atanh series.
+logNat x =
+  if x <= 0.0
+    then 0.0
+    else
+      let k = logExp2 x 0
+          m = x / (2.0 ** k)
+          t = (m - 1.0) / (m + 1.0)
+      in to_f k * 0.6931471805599453 + 2.0 * sum [t ** (2 * i + 1) / to_f (2 * i + 1) | i <- 0..39]
+
+logExp2 x k =
+  if x >= 2.0 then logExp2 (x / 2.0) (k + 1)
+  else if x < 1.0 then logExp2 (x * 2.0) (k - 1)
+  else k
+
+logBase2 x = logNat x / 0.6931471805599453
+
+# Reduce an angle in radians to (-pi, pi].
+normAngle x =
+  let twoPi = 6.283185307179586
+      y = x - twoPi * to_f (floor (x / twoPi))
+  in if y > 3.141592653589793 then y - twoPi else y
+
+sin2 x =
+  let a = normAngle x
+  in sinTerms a 0 a
+
+sinTerms a n term =
+  if n >= 20
+    then 0.0
+    else term + sinTerms a (n + 1) (0.0 - term * a * a / to_f ((2 * n + 2) * (2 * n + 3)))
+
+cos2 x =
+  let a = normAngle x
+  in cosTerms a 0 1.0
+
+cosTerms a n term =
+  if n >= 20
+    then 0.0
+    else term + cosTerms a (n + 1) (0.0 - term * a * a / to_f ((2 * n + 1) * (2 * n + 2)))
+
+tan2 x = sin2 x / cos2 x
+
+hypot a b = sqrt (a * a + b * b)
+
+signum2 x = if x > 0 then 1 else if x < 0 then 0 - 1 else 0
+
+# Floor / ceiling division for integers (remainder follows the dividend).
+floorDiv a b =
+  let q = a / b
+      r = a % b
+  in if r == 0 then q
+     else if r < 0 then (if b > 0 then q - 1 else q)
+     else (if b < 0 then q - 1 else q)
+
+ceilDiv a b = 0 - floorDiv (0 - a) b
+
+clampRange lo hi x = if x < lo then lo else if x > hi then hi else x
+
+isEven n = n % 2 == 0
+
+isOdd n = n % 2 != 0
+
+# Integer exponentiation by squaring; negative exponents give a Float.
+powInt base e =
+  if e < 0
+    then 1.0 / to_f (powIntGo base (0 - e) 1)
+    else powIntGo base e 1
+
+powIntGo b 0 acc = acc
+powIntGo b e acc = powIntGo (b * b) (e / 2) (if e % 2 == 1 then acc * b else acc)
+
+factorial2 n = if n <= 1 then 1 else n * factorial2 (n - 1)
+
+choose n k =
+  if k < 0 || k > n then 0
+  else if k == 0 then 1
+  else choose (n - 1) (k - 1) * n / k
+
+# Fast doubling Fibonacci: O(log n) arithmetic steps.
+fibonacci n = if n < 0 then 0 else (fibPair n)[0]
+
+fibPair n =
+  if n == 0
+    then [0, 1]
+    else
+      let p = fibPair (n / 2)
+          a = p[0]
+          b = p[1]
+          c = a * (2 * b - a)
+          d = a * a + b * b
+      in if n % 2 == 0 then [c, d] else [d, c + d]
+
+gcd2 a b = if b == 0 then abs a else gcd2 b (a % b)
+
+gcdList [] = 0
+gcdList [x, ...xs] = foldl gcd2 x xs
+
+lcm2 a b = if a == 0 || b == 0 then 0 else abs (a * b) / gcd2 a b
+
+lcmList [] = 1
+lcmList [x, ...xs] = foldl lcm2 x xs
+
+# Sieve of Eratosthenes by repeated filtering.
+primesUpTo n = if n < 2 then [] else sieve (2..n)
+
+sieve [] = []
+sieve [p, ...rest] = [p] ++ sieve [x | x <- rest, x % p != 0]
+
+isPerfectSquare n =
+  if n < 0
+    then false
+    else
+      let r = floor (sqrt n)
+      in r * r == n
+
+degToRad d = d * 3.141592653589793 / 180.0
+
+radToDeg r = r * 180.0 / 3.141592653589793

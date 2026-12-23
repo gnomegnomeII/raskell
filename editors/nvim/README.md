@@ -1,17 +1,19 @@
 # Raskell for Neovim / LazyVim
 
-## Plain Neovim (0.10+)
+## Plain Neovim
 
-Copy `lua/raskell.lua` into your config's `lua/` directory and require it
-from `init.lua`:
+Copy `lua/raskell.lua` and `lsp/raskell.lua` into your config, keeping the
+layout (`lua/raskell.lua`, `lsp/raskell.lua`), then require it from `init.lua`:
 
 ```lua
 require('raskell')
 ```
 
-This registers the `.rhs` / `.rk` filetypes and starts `raskell lsp`
-when a Raskell buffer opens (using Neovim's built-in LSP client on 0.11+,
-or `lspconfig` on older versions).
+This registers the `.rhs` / `.rk` filetypes and starts `raskell lsp` when a
+Raskell buffer opens. The shared config in `lsp/raskell.lua` advertises
+completion, hover, and go-to-definition capabilities; Neovim 0.11+ also picks
+it up automatically as `vim.lsp.config('raskell')`. Older versions go through
+`vim.lsp.start` (or `lspconfig` before 0.8).
 
 ## LazyVim
 
@@ -21,8 +23,8 @@ Raskell buffers.
 
 ## Vim
 
-Copy `vim/ftdetect`, `vim/syntax` and `vim/ftplugin` into `~/.vim/`, or use a
-plugin manager:
+Copy `vim/ftdetect`, `vim/syntax`, `vim/ftplugin` and `vim/plugin` into
+`~/.vim/`, or use a plugin manager:
 
 ```vim
 Plug 'yourname/raskell', {'rtp': 'editors/vim'}
@@ -31,4 +33,4 @@ Plug 'yourname/raskell', {'rtp': 'editors/vim'}
 ## Requirements
 
 - `raskell` on `$PATH` (built with `make` in the repository root)
-- Vim 9+ or Neovim 0.9+ (`lspconfig` needed below 0.11)
+- Vim 9+ or Neovim 0.9+ (`lspconfig` needed below 0.8)

@@ -1,15 +1,18 @@
 {
   "name": "raskell",
   "displayName": "Raskell",
-  "description": "Raskell language support: syntax highlighting and LSP diagnostics",
-  "version": "0.1.0",
+  "description": "Raskell language support: syntax highlighting, LSP diagnostics, completion and hover",
+  "version": "0.2.0",
   "publisher": "raskell",
   "license": "MIT",
   "engines": {
     "vscode": "^1.75.0"
   },
   "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:raskell"],
+  "activationEvents": [
+    "onLanguage:raskell",
+    "onCommand:raskell.restartLanguageServer"
+  ],
   "main": "./extension.js",
   "contributes": {
     "languages": [
@@ -25,6 +28,23 @@
         "language": "raskell",
         "scopeName": "source.raskell",
         "path": "./syntaxes/raskell.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Raskell",
+      "properties": {
+        "raskell.executablePath": {
+          "type": "string",
+          "default": "raskell",
+          "description": "Path to the raskell executable used to start the language server (`raskell lsp`).",
+          "scope": "machine-overridable"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "raskell.restartLanguageServer",
+        "title": "Raskell: Restart Language Server"
       }
     ]
   }
