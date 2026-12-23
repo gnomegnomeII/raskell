@@ -94,12 +94,17 @@ closeConn conn = do
   if connCtx conn /= nullPtr then c_SSL_CTX_free (connCtx conn) else return ()
   if connSSL conn == nullPtr then c_BIO_free (connBIO conn) >> return () else return ()
 
+maxResponseBytes :: Int
+maxResponseBytes = 16 * 1024 * 1024
+
 recvAll :: Conn -> IO BS.ByteString
 recvAll conn = go BS.empty
   where
-    go acc = do
-      chunk <- recvConn conn 8192
-      if BS.null chunk then return acc else go (acc `BS.append` chunk)
+    go acc
+      | BS.length acc >= maxResponseBytes = return (BS.take maxResponseBytes acc)
+      | otherwise = do
+          chunk <- recvConn conn 8192
+          if BS.null chunk then return acc else go (acc `BS.append` chunk)
 
 {-# NOINLINE handleTable #-}
 handleTable :: IORef (Map.Map Int Conn)

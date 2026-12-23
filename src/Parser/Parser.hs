@@ -1057,6 +1057,7 @@ parseCaseExpr = do
     then do
       skipSeps
       alts <- parseCaseAlts
+      _ <- eatIdent "end"
       return (ECase scrut alts)
     else do
       alts <- parseWhenAlts
@@ -1102,9 +1103,21 @@ parseWhenAlts = go []
     go acc = do
       skipSeps
       isWhen <- atIdent "when"
+      isElse <- atIdent "else"
       isEnd <- atIdent "end"
       eof <- atEOF
-      if isWhen
+      if isElse
+        then do
+          nextTok
+          t <- peekTok
+          body <- if isSepTok t
+                    then do
+                      skipSeps
+                      stmts <- parseSeqUntil ["end"] []
+                      return (seqExpr stmts)
+                    else parseExpr
+          return (reverse ((PWild, Nothing, body) : acc))
+        else if isWhen
         then do
           nextTok
           skipNL

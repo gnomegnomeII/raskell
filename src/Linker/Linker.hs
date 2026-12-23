@@ -274,7 +274,10 @@ applyRelocations rfile = rfile
         _ -> 0
     relocateCode cs = cs { csCode = applyRelocsToBytes (csCode cs) (filter (\r -> relSection r == findSectionIndex cs (rCodeSections rfile)) (rRelocations rfile)) (symAddr) }
     relocateData ds = ds { dsData = applyRelocsToBytes (dsData ds) (filter (\r -> relSection r == findSectionIndex ds (rDataSections rfile)) (rRelocations rfile)) (symAddr) }
-    findSectionIndex sec secs = fromIntegral (head [i | (i, s) <- zip [0..] secs, s == sec])
+    findSectionIndex sec secs =
+      case [i | (i, s) <- zip [0..] secs, s == sec] of
+        (i : _) -> fromIntegral i
+        [] -> maxBound
     applyRelocsToBytes bs rels lookup = bs
 
 buildExecutable :: LinkConfig -> RFile -> Executable

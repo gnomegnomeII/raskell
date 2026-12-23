@@ -8,7 +8,7 @@ import TypeCheck.TypeCheck (typeCheckProg)
 import VM.VM as VM
 import Stdlib.Stdlib
 import HIR.HIR ()
-import Control.Exception (catch, finally)
+import Control.Exception (catch, finally, ErrorCall (..))
 import Data.Array (array, elems)
 import Data.Array.IO (IOArray, newListArray, readArray, writeArray)
 import qualified Data.Map as Map
@@ -126,7 +126,8 @@ runProgramWithArgs src args = do
   hSetBuffering stdout LineBuffering
   sess0 <- emptySession
   sess <- loadPrelude sess0
-  _ <- runSource sess src args `catch` (\ (e :: VMError) -> putErr ("error: " ++ vmErrorMsg e) >> exitFailure)
+  _ <- (runSource sess src args `catch` (\ (e :: VMError) -> putErr ("error: " ++ vmErrorMsg e) >> exitFailure))
+         `catch` (\ (e :: ErrorCall) -> putErr ("error: " ++ show e) >> exitFailure)
   return ()
 
 runProgram :: String -> IO ()
