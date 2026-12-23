@@ -6,6 +6,7 @@ things do, what's half-broken, and where to look.
 
 Start with these:
 
+- [CHAPTERS.md](CHAPTERS.md) - a reading order for the project
 - [LANGUAGE.md](LANGUAGE.md) - the language itself: syntax, types, modules,
   the assembler, and the CLI. If you read one file, read this one.
 - [CONCURRENCY.md](CONCURRENCY.md) - threads (`spawn`/`await`), channels,

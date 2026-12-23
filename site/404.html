@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raskell - page not found</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav>
+  <span class="brand"><img src="logo.jpg" alt=""><b>Raskell</b></span>
+  <a href="index.html">Overview</a>
+  <a href="language.html">Language</a>
+  <a href="toolchain.html">Toolchain</a>
+  <a href="benchmarks.html">Benchmarks</a>
+  <a href="editors.html">Editors</a>
+</nav>
+
+<header>
+  <img src="logo.jpg" alt="Raskell logo">
+  <div>
+    <h1>404</h1>
+    <p>This page fell out of the stack.</p>
+  </div>
+</header>
+
+<main>
+<section>
+  <p class="lead">Nothing lives at that address. It may have been renamed, or the
+  link may be a bytecode offset that drifted.</p>
+<pre><code><span class="com"># try the interpreter on for size instead</span>
+<span class="fn">head</span> [<span class="str">"this page"</span>, <span class="str">"that page"</span>]  <span class="com"># just the first is returned</span>
+<span class="fn">tail</span> []                          <span class="com"># errors: tail of empty list</span>
+
+<span class="com"># what actually happened</span>
+<span class="fn">find</span> { |p| p <span class="kw">==</span> <span class="str">"/this-path"</span> } routes <span class="kw">?:</span> <span class="kw">nil</span>   <span class="com"># nil</span></code></pre>
+  <p>Go back to the <a href="index.html">overview</a>, read the
+  <a href="language.html">language tour</a>, or check the
+  <a href="toolchain.html">toolchain</a>.</p>
+</section>
+</main>
+
+<footer>
+  MIT licensed. Built in Haskell. Source: <a href="https://github.com/gnomegnomeII/raskell">github.com/gnomegnomeII/raskell</a>
+</footer>
+
+</body>
+</html>
