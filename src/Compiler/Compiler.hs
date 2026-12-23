@@ -35,6 +35,8 @@ data CState = CState
   , csBoxed :: Set String
   , csInFunc :: Bool
   , csFuncName :: String
+  , csBreakLabels :: [Int]
+  , csNextLabels :: [Int]
   }
 
 type CompM a = StateT CState (Either String) a
@@ -50,7 +52,7 @@ data CompResult = CompResult
 
 initialCState :: Map String Int -> Int -> Map String Int -> Int -> CState
 initialCState globals nextGlobal funcs nextCode =
-  CState globals nextGlobal funcs Map.empty nextCode [] 0 0 Set.empty False "<main>"
+  CState globals nextGlobal funcs Map.empty nextCode [] 0 0 Set.empty False "<main>" [] []
 
 compileProgramWith :: Map String Int -> Int -> Map String Int -> Int -> Prog -> Either String CompResult
 compileProgramWith seedGlobals seedNextGlobal seedFuncs seedNextCode prog =
@@ -672,6 +674,7 @@ compileExpr env expr tailPos =
     EWhile cond body -> do
       loopL <- freshLabel
       endL <- freshLabel
+      pushLoop endL loopL
       markLabel loopL
       compileExpr env cond False
       emit (IJumpIfFalse endL)
@@ -679,8 +682,19 @@ compileExpr env expr tailPos =
       emit IPop
       emit (IJump loopL)
       markLabel endL
+      popLoop
       emit IPushNil
     EFor pat src body -> compileFor env pat src body
+    EBreak -> do
+      targets <- gets csBreakLabels
+      case targets of
+        (l : _) -> emit (IJump l)
+        [] -> failC "break outside of a loop"
+    ENext -> do
+      targets <- gets csNextLabels
+      case targets of
+        (l : _) -> emit (IJump l)
+        [] -> failC "next outside of a loop"
     EReturn e -> do
       compileExpr env e False
       emit IReturn
@@ -965,6 +979,14 @@ emitClosure env clauses name = do
           return (VCapture ci boxed)
         _ -> failC ("internal capture failure for " ++ n)
 
+pushLoop :: Int -> Int -> CompM ()
+pushLoop breakLabel nextLabel =
+  modify (\st -> st { csBreakLabels = breakLabel : csBreakLabels st, csNextLabels = nextLabel : csNextLabels st })
+
+popLoop :: CompM ()
+popLoop =
+  modify (\st -> st { csBreakLabels = drop 1 (csBreakLabels st), csNextLabels = drop 1 (csNextLabels st) })
+
 compileFor :: Env -> Pattern -> Expr -> Expr -> CompM ()
 compileFor env pat src body = do
   srcSlot <- freshSlot
@@ -974,6 +996,7 @@ compileFor env pat src body = do
   loopL <- freshLabel
   nextL <- freshLabel
   doneL <- freshLabel
+  pushLoop doneL nextL
   markLabel loopL
   emit (ILoadLocal srcSlot)
   emit IIsNonEmpty
@@ -992,6 +1015,7 @@ compileFor env pat src body = do
   emit (IStoreLocal srcSlot)
   emit (IJump loopL)
   markLabel doneL
+  popLoop
   emit IPushNil
 
 envWithVarSlotsM :: Env -> Map String Int -> CompM Env

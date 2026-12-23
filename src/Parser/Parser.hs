@@ -931,6 +931,8 @@ parseExprMode cmd = do
   isBegin <- atIdent "begin"
   isRet <- atIdent "return"
   isTry <- atIdent "try"
+  isBreak <- atIdent "break"
+  isNext <- atIdent "next"
   isThrowKw <- atIdent "throw"
   isLam <- atOp "\\"
   isLazy <- atIdent "lazy"
@@ -955,7 +957,11 @@ parseExprMode cmd = do
                     then parseReturnExpr
                     else if isTry
                       then parseTryExpr
-                      else if isThrowKw
+                      else if isBreak
+                        then nextTok >> return EBreak
+                        else if isNext
+                          then nextTok >> return ENext
+                          else if isThrowKw
                         then parseThrowExpr
                         else if isLam
                           then parseLambdaExpr

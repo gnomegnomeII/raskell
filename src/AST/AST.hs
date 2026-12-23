@@ -138,6 +138,8 @@ data Expr
   | EStructuralUpdate Expr String Expr
   | ELazy Expr
   | EForce Expr
+  | EBreak
+  | ENext
   deriving (Show)
 
 data Top
@@ -237,6 +239,8 @@ freeVarsExpr expr = go expr
     go (EStructuralUpdate e _ v) = Set.union (go e) (go v)
     go (ELazy e) = go e
     go (EForce e) = go e
+    go EBreak = Set.empty
+    go ENext = Set.empty
     compGo _ [] body = go body
     compGo _ (GenGuard g : rest) body = Set.union (go g) (compGo Set.empty rest body)
     compGo bound (GenBind pat src : rest) body =
