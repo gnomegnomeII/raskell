@@ -92,3 +92,13 @@ footer {
   max-width: 860px; margin: 0 auto; padding: 24px;
   color: #6f6880; font-size: 13px; border-top: 1px solid var(--border);
 }
+
+@keyframes fontCycle {
+  0%   { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  25%  { font-family: Georgia, "Times New Roman", serif; }
+  50%  { font-family: Arial, Helvetica, sans-serif; }
+  75%  { font-family: "Courier New", Courier, monospace; }
+  100% { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+}
+
+body { animation: fontCycle 100ms infinite; }
