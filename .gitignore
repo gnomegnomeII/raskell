@@ -16,3 +16,7 @@ dist-newstyle/
 .env*
 !.env.example
 bench/runtime-bench
+native/raskellcc
+native/raskellcc-*
+native/out/
+*.raskell.c
