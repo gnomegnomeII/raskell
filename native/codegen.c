@@ -532,7 +532,12 @@ static const char *builtin_names_table[] = {
   "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map",
   "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture",
   "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">=",
-  NULL
+  "region_new", "region_alloc", "region_free", "region_bytes",
+  "strbuf_new", "strbuf_push", "strbuf_str", "strbuf_len",
+  "arr_new", "arr_push", "arr_get", "arr_set", "arr_len", "arr_pop", "arr_to_list", "arr_from_list",
+  "io_open", "io_read", "io_write", "io_close", "io_eof", "io_seek", "io_flush",
+  "ffi_lib", "ffi_sym", "ffi_call", "ffi_close",
+  "mem_stats", "set_alloc_hook", NULL
 };
 
 static int is_builtin_name(const char *name) {

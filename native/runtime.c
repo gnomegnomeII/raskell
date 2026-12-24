@@ -23,6 +23,7 @@
 #include <netdb.h>
 #include <unistd.h>
 #include <errno.h>
+#include <dlfcn.h>
 #endif
 
 #ifdef RS_HAVE_OPENSSL
@@ -119,9 +120,14 @@ typedef struct {
   size_t cap;
 } RsBuf;
 
+static size_t rs_alloc_count = 0;
+static size_t rs_alloc_bytes = 0;
+
 static void *rs_xmalloc(size_t n) {
   void *p = malloc(n ? n : 1);
   if (!p) { fputs("out of memory\n", stderr); exit(1); }
+  rs_alloc_count++;
+  rs_alloc_bytes += n;
   return p;
 }
 
@@ -1484,6 +1490,12 @@ static const char *rs_builtin_names[] = {
   "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map",
   "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture",
   "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">=",
+  "region_new", "region_alloc", "region_free", "region_bytes",
+  "strbuf_new", "strbuf_push", "strbuf_str", "strbuf_len",
+  "arr_new", "arr_push", "arr_get", "arr_set", "arr_len", "arr_pop", "arr_to_list", "arr_from_list",
+  "io_open", "io_read", "io_write", "io_close", "io_eof", "io_seek", "io_flush",
+  "ffi_lib", "ffi_sym", "ffi_call", "ffi_close",
+  "mem_stats", "set_alloc_hook",
   NULL
 };
 
@@ -2019,6 +2031,239 @@ static RsValue rs_filter_impl(int nargs, RsValue *args, int keep) {
     return rs_list_val(out);
   }
 }
+
+/* systems layer: regions, mutable collections, io, ffi, allocator hook */
+
+typedef struct {
+  void **ptrs;
+  size_t n, cap, bytes;
+} RsRegion;
+
+static RsRegion *rs_regions[1024];
+static int rs_region_count = 0;
+
+typedef struct {
+  char *data;
+  size_t len, cap;
+} RsStrBuf;
+
+static RsStrBuf *rs_strbufs[1024];
+static int rs_strbuf_count = 0;
+
+typedef struct {
+  RsValue *items;
+  size_t len, cap;
+} RsArr;
+
+static RsArr *rs_arrays[1024];
+static int rs_array_count = 0;
+
+static FILE *rs_io_handles[256];
+static int rs_io_count = 0;
+
+static void *rs_ffi_libs[128];
+static void *rs_ffi_syms[1024];
+static int rs_ffi_lib_count = 0;
+static int rs_ffi_sym_count = 0;
+
+static RsValue rs_alloc_hook;
+static int rs_in_alloc_event = 0;
+
+static void rs_alloc_event(const char *kind, size_t bytes) {
+  if (rs_in_alloc_event) return;
+  if (rs_alloc_hook.tag != RS_FUNC) return;
+  rs_in_alloc_event = 1;
+  {
+    RsValue args[2];
+    args[0] = rs_str(kind);
+    args[1] = rs_int((int64_t)bytes);
+    (void)rs_call(rs_alloc_hook, 2, args);
+  }
+  rs_in_alloc_event = 0;
+}
+
+static int rs_region_handle(RsValue v) {
+  int64_t h = rs_to_int64(v);
+  if (h < 1 || h > rs_region_count) rs_throw("invalid region handle");
+  return (int)h - 1;
+}
+
+static int rs_strbuf_handle(RsValue v) {
+  int64_t h = rs_to_int64(v);
+  if (h < 1 || h > rs_strbuf_count) rs_throw("invalid strbuf handle");
+  return (int)h - 1;
+}
+
+static int rs_array_handle(RsValue v) {
+  int64_t h = rs_to_int64(v);
+  if (h < 1 || h > rs_array_count) rs_throw("invalid array handle");
+  return (int)h - 1;
+}
+
+static int rs_io_handle(RsValue v) {
+  int64_t h = rs_to_int64(v);
+  if (h < 1 || h > rs_io_count || !rs_io_handles[h - 1]) rs_throw("invalid io handle");
+  return (int)h - 1;
+}
+
+static void *rs_ffi_sym_ptr(RsValue v) {
+  int64_t h = rs_to_int64(v);
+  if (h < 1 || h > rs_ffi_sym_count) rs_throw("invalid ffi symbol handle");
+  return rs_ffi_syms[h - 1];
+}
+
+#define RS_FFI_MAX 4
+
+#define RS_FFI_DEF(nm, ret, ftype, ...) \
+  static ret nm(void *fp, int64_t *iv, double *dv) { (void)iv; (void)dv; return ((ftype)fp)__VA_ARGS__; }
+
+typedef int64_t (*RsFfiG0Ri)(void);
+typedef double (*RsFfiG0Rd)(void);
+
+typedef int64_t (*RsFfig1Ri)(int64_t);
+typedef double (*RsFfig1Rd)(int64_t);
+typedef int64_t (*RsFfid1Ri)(double);
+typedef double (*RsFfid1Rd)(double);
+
+typedef int64_t (*RsFfig2Ri)(int64_t, int64_t);
+typedef double (*RsFfig2Rd)(int64_t, int64_t);
+typedef int64_t (*RsFfigd2Ri)(int64_t, double);
+typedef double (*RsFfigd2Rd)(int64_t, double);
+typedef int64_t (*RsFfidg2Ri)(double, int64_t);
+typedef double (*RsFfidg2Rd)(double, int64_t);
+typedef int64_t (*RsFfid2Ri)(double, double);
+typedef double (*RsFfid2Rd)(double, double);
+
+typedef int64_t (*RsFfig3Ri)(int64_t, int64_t, int64_t);
+typedef double (*RsFfig3Rd)(int64_t, int64_t, int64_t);
+typedef int64_t (*RsFfiggd3Ri)(int64_t, int64_t, double);
+typedef double (*RsFfiggd3Rd)(int64_t, int64_t, double);
+typedef int64_t (*RsFfigdg3Ri)(int64_t, double, int64_t);
+typedef double (*RsFfigdg3Rd)(int64_t, double, int64_t);
+typedef int64_t (*RsFfigdd3Ri)(int64_t, double, double);
+typedef double (*RsFfigdd3Rd)(int64_t, double, double);
+typedef int64_t (*RsFfidgg3Ri)(double, int64_t, int64_t);
+typedef double (*RsFfidgg3Rd)(double, int64_t, int64_t);
+typedef int64_t (*RsFfidgd3Ri)(double, int64_t, double);
+typedef double (*RsFfidgd3Rd)(double, int64_t, double);
+typedef int64_t (*RsFfiddg3Ri)(double, double, int64_t);
+typedef double (*RsFfiddg3Rd)(double, double, int64_t);
+typedef int64_t (*RsFfid3Ri)(double, double, double);
+typedef double (*RsFfid3Rd)(double, double, double);
+
+typedef int64_t (*RsFfig4Ri)(int64_t, int64_t, int64_t, int64_t);
+typedef double (*RsFfig4Rd)(int64_t, int64_t, int64_t, int64_t);
+typedef int64_t (*RsFfigggd4Ri)(int64_t, int64_t, int64_t, double);
+typedef double (*RsFfigggd4Rd)(int64_t, int64_t, int64_t, double);
+typedef int64_t (*RsFfiggdg4Ri)(int64_t, int64_t, double, int64_t);
+typedef double (*RsFfiggdg4Rd)(int64_t, int64_t, double, int64_t);
+typedef int64_t (*RsFfiggdd4Ri)(int64_t, int64_t, double, double);
+typedef double (*RsFfiggdd4Rd)(int64_t, int64_t, double, double);
+typedef int64_t (*RsFfigdgg4Ri)(int64_t, double, int64_t, int64_t);
+typedef double (*RsFfigdgg4Rd)(int64_t, double, int64_t, int64_t);
+typedef int64_t (*RsFfigdgd4Ri)(int64_t, double, int64_t, double);
+typedef double (*RsFfigdgd4Rd)(int64_t, double, int64_t, double);
+typedef int64_t (*RsFfigddg4Ri)(int64_t, double, double, int64_t);
+typedef double (*RsFfigddg4Rd)(int64_t, double, double, int64_t);
+typedef int64_t (*RsFfigddd4Ri)(int64_t, double, double, double);
+typedef double (*RsFfigddd4Rd)(int64_t, double, double, double);
+typedef int64_t (*RsFfidggg4Ri)(double, int64_t, int64_t, int64_t);
+typedef double (*RsFfidggg4Rd)(double, int64_t, int64_t, int64_t);
+typedef int64_t (*RsFfidggd4Ri)(double, int64_t, int64_t, double);
+typedef double (*RsFfidggd4Rd)(double, int64_t, int64_t, double);
+typedef int64_t (*RsFfidgdg4Ri)(double, int64_t, double, int64_t);
+typedef double (*RsFfidgdg4Rd)(double, int64_t, double, int64_t);
+typedef int64_t (*RsFfidgdd4Ri)(double, int64_t, double, double);
+typedef double (*RsFfidgdd4Rd)(double, int64_t, double, double);
+typedef int64_t (*RsFfiddgg4Ri)(double, double, int64_t, int64_t);
+typedef double (*RsFfiddgg4Rd)(double, double, int64_t, int64_t);
+typedef int64_t (*RsFfiddgd4Ri)(double, double, int64_t, double);
+typedef double (*RsFfiddgd4Rd)(double, double, int64_t, double);
+typedef int64_t (*RsFfidddg4Ri)(double, double, double, int64_t);
+typedef double (*RsFfidddg4Rd)(double, double, double, int64_t);
+typedef int64_t (*RsFfid4Ri)(double, double, double, double);
+typedef double (*RsFfid4Rd)(double, double, double, double);
+
+RS_FFI_DEF(rs_ffi_g1_ri, int64_t, RsFfig1Ri, (iv[0]))
+RS_FFI_DEF(rs_ffi_g1_rd, double, RsFfig1Rd, (iv[0]))
+RS_FFI_DEF(rs_ffi_d1_ri, int64_t, RsFfid1Ri, (dv[0]))
+RS_FFI_DEF(rs_ffi_d1_rd, double, RsFfid1Rd, (dv[0]))
+RS_FFI_DEF(rs_ffi_g2_ri, int64_t, RsFfig2Ri, (iv[0], iv[1]))
+RS_FFI_DEF(rs_ffi_g2_rd, double, RsFfig2Rd, (iv[0], iv[1]))
+RS_FFI_DEF(rs_ffi_gd2_ri, int64_t, RsFfigd2Ri, (iv[0], dv[1]))
+RS_FFI_DEF(rs_ffi_gd2_rd, double, RsFfigd2Rd, (iv[0], dv[1]))
+RS_FFI_DEF(rs_ffi_dg2_ri, int64_t, RsFfidg2Ri, (dv[0], iv[1]))
+RS_FFI_DEF(rs_ffi_dg2_rd, double, RsFfidg2Rd, (dv[0], iv[1]))
+RS_FFI_DEF(rs_ffi_d2_ri, int64_t, RsFfid2Ri, (dv[0], dv[1]))
+RS_FFI_DEF(rs_ffi_d2_rd, double, RsFfid2Rd, (dv[0], dv[1]))
+RS_FFI_DEF(rs_ffi_g3_ri, int64_t, RsFfig3Ri, (iv[0], iv[1], iv[2]))
+RS_FFI_DEF(rs_ffi_g3_rd, double, RsFfig3Rd, (iv[0], iv[1], iv[2]))
+RS_FFI_DEF(rs_ffi_ggd3_ri, int64_t, RsFfiggd3Ri, (iv[0], iv[1], dv[2]))
+RS_FFI_DEF(rs_ffi_ggd3_rd, double, RsFfiggd3Rd, (iv[0], iv[1], dv[2]))
+RS_FFI_DEF(rs_ffi_gdg3_ri, int64_t, RsFfigdg3Ri, (iv[0], dv[1], iv[2]))
+RS_FFI_DEF(rs_ffi_gdg3_rd, double, RsFfigdg3Rd, (iv[0], dv[1], iv[2]))
+RS_FFI_DEF(rs_ffi_gdd3_ri, int64_t, RsFfigdd3Ri, (iv[0], dv[1], dv[2]))
+RS_FFI_DEF(rs_ffi_gdd3_rd, double, RsFfigdd3Rd, (iv[0], dv[1], dv[2]))
+RS_FFI_DEF(rs_ffi_dgg3_ri, int64_t, RsFfidgg3Ri, (dv[0], iv[1], iv[2]))
+RS_FFI_DEF(rs_ffi_dgg3_rd, double, RsFfidgg3Rd, (dv[0], iv[1], iv[2]))
+RS_FFI_DEF(rs_ffi_dgd3_ri, int64_t, RsFfidgd3Ri, (dv[0], iv[1], dv[2]))
+RS_FFI_DEF(rs_ffi_dgd3_rd, double, RsFfidgd3Rd, (dv[0], iv[1], dv[2]))
+RS_FFI_DEF(rs_ffi_ddg3_ri, int64_t, RsFfiddg3Ri, (dv[0], dv[1], iv[2]))
+RS_FFI_DEF(rs_ffi_ddg3_rd, double, RsFfiddg3Rd, (dv[0], dv[1], iv[2]))
+RS_FFI_DEF(rs_ffi_d3_ri, int64_t, RsFfid3Ri, (dv[0], dv[1], dv[2]))
+RS_FFI_DEF(rs_ffi_d3_rd, double, RsFfid3Rd, (dv[0], dv[1], dv[2]))
+RS_FFI_DEF(rs_ffi_g4_ri, int64_t, RsFfig4Ri, (iv[0], iv[1], iv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_g4_rd, double, RsFfig4Rd, (iv[0], iv[1], iv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_gggd4_ri, int64_t, RsFfigggd4Ri, (iv[0], iv[1], iv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_gggd4_rd, double, RsFfigggd4Rd, (iv[0], iv[1], iv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_ggdg4_ri, int64_t, RsFfiggdg4Ri, (iv[0], iv[1], dv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_ggdg4_rd, double, RsFfiggdg4Rd, (iv[0], iv[1], dv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_ggdd4_ri, int64_t, RsFfiggdd4Ri, (iv[0], iv[1], dv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_ggdd4_rd, double, RsFfiggdd4Rd, (iv[0], iv[1], dv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_gdgg4_ri, int64_t, RsFfigdgg4Ri, (iv[0], dv[1], iv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_gdgg4_rd, double, RsFfigdgg4Rd, (iv[0], dv[1], iv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_gdgd4_ri, int64_t, RsFfigdgd4Ri, (iv[0], dv[1], iv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_gdgd4_rd, double, RsFfigdgd4Rd, (iv[0], dv[1], iv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_gddg4_ri, int64_t, RsFfigddg4Ri, (iv[0], dv[1], dv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_gddg4_rd, double, RsFfigddg4Rd, (iv[0], dv[1], dv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_gddd4_ri, int64_t, RsFfigddd4Ri, (iv[0], dv[1], dv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_gddd4_rd, double, RsFfigddd4Rd, (iv[0], dv[1], dv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_dggg4_ri, int64_t, RsFfidggg4Ri, (dv[0], iv[1], iv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_dggg4_rd, double, RsFfidggg4Rd, (dv[0], iv[1], iv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_dggd4_ri, int64_t, RsFfidggd4Ri, (dv[0], iv[1], iv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_dggd4_rd, double, RsFfidggd4Rd, (dv[0], iv[1], iv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_dgdg4_ri, int64_t, RsFfidgdg4Ri, (dv[0], iv[1], dv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_dgdg4_rd, double, RsFfidgdg4Rd, (dv[0], iv[1], dv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_dgdd4_ri, int64_t, RsFfidgdd4Ri, (dv[0], iv[1], dv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_dgdd4_rd, double, RsFfidgdd4Rd, (dv[0], iv[1], dv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_ddgg4_ri, int64_t, RsFfiddgg4Ri, (dv[0], dv[1], iv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_ddgg4_rd, double, RsFfiddgg4Rd, (dv[0], dv[1], iv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_ddgd4_ri, int64_t, RsFfiddgd4Ri, (dv[0], dv[1], iv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_ddgd4_rd, double, RsFfiddgd4Rd, (dv[0], dv[1], iv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_dddg4_ri, int64_t, RsFfidddg4Ri, (dv[0], dv[1], dv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_dddg4_rd, double, RsFfidddg4Rd, (dv[0], dv[1], dv[2], iv[3]))
+RS_FFI_DEF(rs_ffi_d4_ri, int64_t, RsFfid4Ri, (dv[0], dv[1], dv[2], dv[3]))
+RS_FFI_DEF(rs_ffi_d4_rd, double, RsFfid4Rd, (dv[0], dv[1], dv[2], dv[3]))
+
+static int64_t rs_ffi_g0_ri(void *fp, int64_t *iv, double *dv) { (void)iv; (void)dv; return ((RsFfiG0Ri)fp)(); }
+static double rs_ffi_g0_rd(void *fp, int64_t *iv, double *dv) { (void)iv; (void)dv; return ((RsFfiG0Rd)fp)(); }
+
+static char *rs_ffi_cstr(RsValue v) {
+  char *out;
+  v = rs_deref(v);
+  if (v.tag != RS_STR && v.tag != RS_SYM) rs_throw("ffi string argument expected");
+  out = rs_xmalloc(v.slen + 1);
+  memcpy(out, v.s, v.slen);
+  out[v.slen] = '\0';
+  return out;
+}
+
+static int rs_ffi_arg_kind(char c) {
+  if (c == 'd') return 2;
+  return 1;
+}
+
+
 
 static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
   const char *name = (id >= 0 && rs_builtin_names[id]) ? rs_builtin_names[id] : "?";
@@ -2905,12 +3150,399 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
   {
     RsBuf b;
     buf_init(&b);
+
+  if (strcmp(name, "region_new") == 0) {
+    if (rs_region_count >= 1024) rs_throw("too many regions");
+    rs_regions[rs_region_count] = rs_xmalloc(sizeof(RsRegion));
+    memset(rs_regions[rs_region_count], 0, sizeof(RsRegion));
+    rs_region_count++;
+    return rs_int(rs_region_count);
+  }
+  if (strcmp(name, "region_alloc") == 0) {
+    RsRegion *reg = rs_regions[rs_region_handle(rs_first_arg(nargs, args))];
+    int64_t size = rs_to_int64(rs_arg(nargs, args, 1));
+    void *ptr;
+    if (size < 0) rs_throw("region_alloc expects a non-negative size");
+    ptr = rs_xmalloc((size_t)size);
+    if (reg->n >= reg->cap) {
+      reg->cap = reg->cap ? reg->cap * 2 : 16;
+      reg->ptrs = rs_xrealloc(reg->ptrs, sizeof(void *) * reg->cap);
+    }
+    reg->ptrs[reg->n++] = ptr;
+    reg->bytes += (size_t)size;
+    rs_alloc_event("region", (size_t)size);
+    return rs_int((int64_t)(uintptr_t)ptr);
+  }
+  if (strcmp(name, "region_free") == 0) {
+    RsRegion *reg = rs_regions[rs_region_handle(rs_first_arg(nargs, args))];
+    size_t k;
+    for (k = 0; k < reg->n; k++) free(reg->ptrs[k]);
+    reg->n = 0;
+    reg->bytes = 0;
+    return rs_nil();
+  }
+  if (strcmp(name, "region_bytes") == 0) {
+    RsRegion *reg = rs_regions[rs_region_handle(rs_first_arg(nargs, args))];
+    return rs_int((int64_t)reg->bytes);
+  }
+  if (strcmp(name, "strbuf_new") == 0) {
+    RsStrBuf *sb;
+    if (rs_strbuf_count >= 1024) rs_throw("too many strbufs");
+    sb = rs_xmalloc(sizeof(RsStrBuf));
+    sb->cap = 64;
+    sb->len = 0;
+    sb->data = rs_xmalloc(64);
+    sb->data[0] = '\0';
+    rs_strbufs[rs_strbuf_count] = sb;
+    rs_strbuf_count++;
+    return rs_int(rs_strbuf_count);
+  }
+  if (strcmp(name, "strbuf_push") == 0) {
+    RsStrBuf *sb = rs_strbufs[rs_strbuf_handle(rs_first_arg(nargs, args))];
+    RsValue v = rs_deref(rs_arg(nargs, args, 1));
+    if (v.tag != RS_STR && v.tag != RS_SYM) rs_throw("strbuf_push expects a string");
+    while (sb->len + v.slen + 1 > sb->cap) {
+      size_t old = sb->cap;
+      sb->cap *= 2;
+      sb->data = rs_xrealloc(sb->data, sb->cap);
+      rs_alloc_event("strbuf", sb->cap - old);
+    }
+    memcpy(sb->data + sb->len, v.s, v.slen);
+    sb->len += v.slen;
+    sb->data[sb->len] = '\0';
+    return rs_int((int64_t)sb->len);
+  }
+  if (strcmp(name, "strbuf_str") == 0) {
+    RsStrBuf *sb = rs_strbufs[rs_strbuf_handle(rs_first_arg(nargs, args))];
+    return rs_strn(sb->data, sb->len);
+  }
+  if (strcmp(name, "strbuf_len") == 0) {
+    RsStrBuf *sb = rs_strbufs[rs_strbuf_handle(rs_first_arg(nargs, args))];
+    return rs_int((int64_t)sb->len);
+  }
+  if (strcmp(name, "arr_new") == 0) {
+    RsArr *arr;
+    if (rs_array_count >= 1024) rs_throw("too many arrays");
+    arr = rs_xmalloc(sizeof(RsArr));
+    memset(arr, 0, sizeof(*arr));
+    rs_arrays[rs_array_count] = arr;
+    rs_array_count++;
+    return rs_int(rs_array_count);
+  }
+  if (strcmp(name, "arr_push") == 0) {
+    RsArr *arr = rs_arrays[rs_array_handle(rs_first_arg(nargs, args))];
+    RsValue v = rs_arg(nargs, args, 1);
+    if (arr->len >= arr->cap) {
+      size_t old = arr->cap;
+      arr->cap = arr->cap ? arr->cap * 2 : 8;
+      arr->items = rs_xrealloc(arr->items, sizeof(RsValue) * arr->cap);
+      rs_alloc_event("array", (arr->cap - old) * sizeof(RsValue));
+    }
+    arr->items[arr->len++] = v;
+    return rs_int((int64_t)arr->len);
+  }
+  if (strcmp(name, "arr_get") == 0) {
+    RsArr *arr = rs_arrays[rs_array_handle(rs_first_arg(nargs, args))];
+    int64_t i = rs_to_int64(rs_arg(nargs, args, 1));
+    if (i < 0 || (size_t)i >= arr->len) rs_throw("array index out of bounds");
+    return arr->items[i];
+  }
+  if (strcmp(name, "arr_set") == 0) {
+    RsArr *arr = rs_arrays[rs_array_handle(rs_first_arg(nargs, args))];
+    int64_t i = rs_to_int64(rs_arg(nargs, args, 1));
+    RsValue v = rs_arg(nargs, args, 2);
+    if (i < 0 || (size_t)i >= arr->len) rs_throw("array index out of bounds");
+    arr->items[i] = v;
+    return v;
+  }
+  if (strcmp(name, "arr_len") == 0) {
+    RsArr *arr = rs_arrays[rs_array_handle(rs_first_arg(nargs, args))];
+    return rs_int((int64_t)arr->len);
+  }
+  if (strcmp(name, "arr_pop") == 0) {
+    RsArr *arr = rs_arrays[rs_array_handle(rs_first_arg(nargs, args))];
+    if (arr->len == 0) return rs_nil();
+    arr->len--;
+    return arr->items[arr->len];
+  }
+  if (strcmp(name, "arr_to_list") == 0) {
+    RsArr *arr = rs_arrays[rs_array_handle(rs_first_arg(nargs, args))];
+    RsList *out = rs_list_new();
+    size_t k;
+    for (k = 0; k < arr->len; k++) rs_list_push(out, arr->items[k]);
+    return rs_list_val(out);
+  }
+  if (strcmp(name, "arr_from_list") == 0) {
+    RsValue xs = rs_deref(rs_first_arg(nargs, args));
+    RsArr *arr;
+    if (xs.tag != RS_LIST) rs_throw("arr_from_list expects a list");
+    if (rs_array_count >= 1024) rs_throw("too many arrays");
+    arr = rs_xmalloc(sizeof(RsArr));
+    memset(arr, 0, sizeof(*arr));
+    {
+      size_t k;
+      for (k = 0; k < xs.list->len; k++) {
+        if (arr->len >= arr->cap) {
+          size_t old = arr->cap;
+          arr->cap = arr->cap ? arr->cap * 2 : 8;
+          arr->items = rs_xrealloc(arr->items, sizeof(RsValue) * arr->cap);
+          rs_alloc_event("array", (arr->cap - old) * sizeof(RsValue));
+        }
+        arr->items[arr->len++] = xs.list->items[k];
+      }
+    }
+    rs_arrays[rs_array_count] = arr;
+    rs_array_count++;
+    return rs_int(rs_array_count);
+  }
+  if (strcmp(name, "io_open") == 0) {
+    char *path = rs_ffi_cstr(rs_first_arg(nargs, args));
+    char *mode = rs_ffi_cstr(rs_arg(nargs, args, 1));
+    FILE *fh = fopen(path, mode);
+    free(path);
+    free(mode);
+    if (!fh) rs_throw("io_open failed");
+    if (rs_io_count >= 256) { fclose(fh); rs_throw("too many io handles"); }
+    rs_io_handles[rs_io_count] = fh;
+    rs_io_count++;
+    return rs_int(rs_io_count);
+  }
+  if (strcmp(name, "io_read") == 0) {
+    FILE *fh = rs_io_handles[rs_io_handle(rs_first_arg(nargs, args))];
+    int64_t n = rs_to_int64(rs_arg(nargs, args, 1));
+    char *buf;
+    size_t got;
+    if (n < 0) rs_throw("io_read expects a non-negative count");
+    if (n == 0) return rs_str("");
+    buf = rs_xmalloc((size_t)n + 1);
+    got = fread(buf, 1, (size_t)n, fh);
+    buf[got] = '\0';
+    {
+      RsValue out = rs_strn(buf, got);
+      free(buf);
+      return out;
+    }
+  }
+  if (strcmp(name, "io_write") == 0) {
+    FILE *fh = rs_io_handles[rs_io_handle(rs_first_arg(nargs, args))];
+    RsValue v = rs_deref(rs_arg(nargs, args, 1));
+    if (v.tag != RS_STR && v.tag != RS_SYM) rs_throw("io_write expects a string");
+    return rs_int((int64_t)fwrite(v.s, 1, v.slen, fh));
+  }
+  if (strcmp(name, "io_close") == 0) {
+    int h = rs_io_handle(rs_first_arg(nargs, args));
+    fclose(rs_io_handles[h]);
+    rs_io_handles[h] = NULL;
+    return rs_nil();
+  }
+  if (strcmp(name, "io_eof") == 0) {
+    FILE *fh = rs_io_handles[rs_io_handle(rs_first_arg(nargs, args))];
+    return rs_bool(feof(fh) != 0);
+  }
+  if (strcmp(name, "io_seek") == 0) {
+    FILE *fh = rs_io_handles[rs_io_handle(rs_first_arg(nargs, args))];
+    int64_t off = rs_to_int64(rs_arg(nargs, args, 1));
+    return rs_bool(fseek(fh, (long)off, SEEK_SET) == 0);
+  }
+  if (strcmp(name, "io_flush") == 0) {
+    FILE *fh = rs_io_handles[rs_io_handle(rs_first_arg(nargs, args))];
+    fflush(fh);
+    return rs_nil();
+  }
+  if (strcmp(name, "ffi_lib") == 0) {
+    char *path = rs_ffi_cstr(rs_first_arg(nargs, args));
+    void *lib;
+#ifdef _WIN32
+    lib = (void *)LoadLibraryA(path);
+#else
+    lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#endif
+    free(path);
+    if (!lib) rs_throw("ffi_lib: cannot open library");
+    if (rs_ffi_lib_count >= 128) rs_throw("too many ffi libraries");
+    rs_ffi_libs[rs_ffi_lib_count] = lib;
+    rs_ffi_lib_count++;
+    return rs_int(rs_ffi_lib_count);
+  }
+  if (strcmp(name, "ffi_sym") == 0) {
+    int64_t lib = rs_to_int64(rs_first_arg(nargs, args));
+    char *nm = rs_ffi_cstr(rs_arg(nargs, args, 1));
+    void *sym;
+    if (lib < 1 || lib > rs_ffi_lib_count || !rs_ffi_libs[lib - 1]) { free(nm); rs_throw("invalid ffi library handle"); }
+#ifdef _WIN32
+    sym = (void *)GetProcAddress((HMODULE)rs_ffi_libs[lib - 1], nm);
+#else
+    sym = dlsym(rs_ffi_libs[lib - 1], nm);
+#endif
+    free(nm);
+    if (!sym) rs_throw("ffi_sym: symbol not found");
+    if (rs_ffi_sym_count >= 1024) rs_throw("too many ffi symbols");
+    rs_ffi_syms[rs_ffi_sym_count] = sym;
+    rs_ffi_sym_count++;
+    return rs_int(rs_ffi_sym_count);
+  }
+  if (strcmp(name, "ffi_close") == 0) {
+    int64_t lib = rs_to_int64(rs_first_arg(nargs, args));
+    if (lib < 1 || lib > rs_ffi_lib_count || !rs_ffi_libs[lib - 1]) rs_throw("invalid ffi library handle");
+#ifndef _WIN32
+    dlclose(rs_ffi_libs[lib - 1]);
+#endif
+    rs_ffi_libs[lib - 1] = NULL;
+    return rs_nil();
+  }
+  if (strcmp(name, "ffi_call") == 0) {
+    void *fp = rs_ffi_sym_ptr(rs_first_arg(nargs, args));
+    char *sig = rs_ffi_cstr(rs_arg(nargs, args, 1));
+    RsValue xs = rs_deref(rs_arg(nargs, args, 2));
+    int64_t iv[RS_FFI_MAX];
+    double dv[RS_FFI_MAX];
+    int kinds[RS_FFI_MAX];
+    char *freed[RS_FFI_MAX];
+    int n = 0, key = 0, si = 0, k;
+    int64_t ri = 0;
+    double rd = 0.0;
+    char ret;
+    RsValue out;
+    if (xs.tag != RS_LIST) { free(sig); rs_throw("ffi_call expects a list of arguments"); }
+    memset(iv, 0, sizeof(iv));
+    memset(dv, 0, sizeof(dv));
+    memset(kinds, 0, sizeof(kinds));
+    memset(freed, 0, sizeof(freed));
+    while (sig[si] && sig[si] != ')') {
+      char c = sig[si];
+      if (n >= RS_FFI_MAX) { free(sig); rs_throw("ffi_call supports at most 4 arguments"); }
+      if (c == 'd') {
+        dv[n] = rs_to_double_value(rs_deref(xs.list->items[n]));
+        kinds[n] = 2;
+        key |= (1 << n);
+      } else if (c == 's') {
+        freed[n] = rs_ffi_cstr(xs.list->items[n]);
+        iv[n] = (int64_t)(uintptr_t)freed[n];
+        kinds[n] = 1;
+      } else {
+        iv[n] = rs_to_int64(rs_deref(xs.list->items[n]));
+        kinds[n] = 1;
+      }
+      n++;
+      si++;
+    }
+    ret = (sig[si] == ')') ? sig[si + 1] : sig[si];
+    if (!ret) ret = 'i';
+    if (ret == 'd') {
+      switch (n) {
+        case 0: rd = rs_ffi_g0_rd(fp, iv, dv); break;
+        case 1: rd = (key & 1) ? rs_ffi_d1_rd(fp, iv, dv) : rs_ffi_g1_rd(fp, iv, dv); break;
+        case 2:
+          if (key == 0) rd = rs_ffi_g2_rd(fp, iv, dv);
+          else if (key == 1) rd = rs_ffi_gd2_rd(fp, iv, dv);
+          else if (key == 2) rd = rs_ffi_dg2_rd(fp, iv, dv);
+          else rd = rs_ffi_d2_rd(fp, iv, dv);
+          break;
+        case 3:
+          if (key == 0) rd = rs_ffi_g3_rd(fp, iv, dv);
+          else if (key == 1) rd = rs_ffi_dgg3_rd(fp, iv, dv);
+          else if (key == 2) rd = rs_ffi_gdg3_rd(fp, iv, dv);
+          else if (key == 3) rd = rs_ffi_ddg3_rd(fp, iv, dv);
+          else if (key == 4) rd = rs_ffi_ggd3_rd(fp, iv, dv);
+          else if (key == 5) rd = rs_ffi_dgd3_rd(fp, iv, dv);
+          else if (key == 6) rd = rs_ffi_gdd3_rd(fp, iv, dv);
+          else rd = rs_ffi_d3_rd(fp, iv, dv);
+          break;
+        default:
+          if (key == 0) rd = rs_ffi_g4_rd(fp, iv, dv);
+          else if (key == 1) rd = rs_ffi_dggg4_rd(fp, iv, dv);
+          else if (key == 2) rd = rs_ffi_gdgg4_rd(fp, iv, dv);
+          else if (key == 3) rd = rs_ffi_ddgg4_rd(fp, iv, dv);
+          else if (key == 4) rd = rs_ffi_ggdg4_rd(fp, iv, dv);
+          else if (key == 5) rd = rs_ffi_dgdg4_rd(fp, iv, dv);
+          else if (key == 6) rd = rs_ffi_gddg4_rd(fp, iv, dv);
+          else if (key == 7) rd = rs_ffi_dddg4_rd(fp, iv, dv);
+          else if (key == 8) rd = rs_ffi_gggd4_rd(fp, iv, dv);
+          else if (key == 9) rd = rs_ffi_dggd4_rd(fp, iv, dv);
+          else if (key == 10) rd = rs_ffi_gdgd4_rd(fp, iv, dv);
+          else if (key == 11) rd = rs_ffi_ddgd4_rd(fp, iv, dv);
+          else if (key == 12) rd = rs_ffi_ggdd4_rd(fp, iv, dv);
+          else if (key == 13) rd = rs_ffi_dgdd4_rd(fp, iv, dv);
+          else if (key == 14) rd = rs_ffi_gddd4_rd(fp, iv, dv);
+          else rd = rs_ffi_d4_rd(fp, iv, dv);
+          break;
+      }
+      out = rs_float(rd);
+    } else {
+      switch (n) {
+        case 0: ri = rs_ffi_g0_ri(fp, iv, dv); break;
+        case 1: ri = (key & 1) ? rs_ffi_d1_ri(fp, iv, dv) : rs_ffi_g1_ri(fp, iv, dv); break;
+        case 2:
+          if (key == 0) ri = rs_ffi_g2_ri(fp, iv, dv);
+          else if (key == 1) ri = rs_ffi_gd2_ri(fp, iv, dv);
+          else if (key == 2) ri = rs_ffi_dg2_ri(fp, iv, dv);
+          else ri = rs_ffi_d2_ri(fp, iv, dv);
+          break;
+        case 3:
+          if (key == 0) ri = rs_ffi_g3_ri(fp, iv, dv);
+          else if (key == 1) ri = rs_ffi_dgg3_ri(fp, iv, dv);
+          else if (key == 2) ri = rs_ffi_gdg3_ri(fp, iv, dv);
+          else if (key == 3) ri = rs_ffi_ddg3_ri(fp, iv, dv);
+          else if (key == 4) ri = rs_ffi_ggd3_ri(fp, iv, dv);
+          else if (key == 5) ri = rs_ffi_dgd3_ri(fp, iv, dv);
+          else if (key == 6) ri = rs_ffi_gdd3_ri(fp, iv, dv);
+          else ri = rs_ffi_d3_ri(fp, iv, dv);
+          break;
+        default:
+          if (key == 0) ri = rs_ffi_g4_ri(fp, iv, dv);
+          else if (key == 1) ri = rs_ffi_dggg4_ri(fp, iv, dv);
+          else if (key == 2) ri = rs_ffi_gdgg4_ri(fp, iv, dv);
+          else if (key == 3) ri = rs_ffi_ddgg4_ri(fp, iv, dv);
+          else if (key == 4) ri = rs_ffi_ggdg4_ri(fp, iv, dv);
+          else if (key == 5) ri = rs_ffi_dgdg4_ri(fp, iv, dv);
+          else if (key == 6) ri = rs_ffi_gddg4_ri(fp, iv, dv);
+          else if (key == 7) ri = rs_ffi_dddg4_ri(fp, iv, dv);
+          else if (key == 8) ri = rs_ffi_gggd4_ri(fp, iv, dv);
+          else if (key == 9) ri = rs_ffi_dggd4_ri(fp, iv, dv);
+          else if (key == 10) ri = rs_ffi_gdgd4_ri(fp, iv, dv);
+          else if (key == 11) ri = rs_ffi_ddgd4_ri(fp, iv, dv);
+          else if (key == 12) ri = rs_ffi_ggdd4_ri(fp, iv, dv);
+          else if (key == 13) ri = rs_ffi_dgdd4_ri(fp, iv, dv);
+          else if (key == 14) ri = rs_ffi_gddd4_ri(fp, iv, dv);
+          else ri = rs_ffi_d4_ri(fp, iv, dv);
+          break;
+      }
+      if (ret == 's') out = rs_str((const char *)(uintptr_t)ri);
+      else if (ret == 'v') out = rs_nil();
+      else out = rs_int(ri);
+    }
+    for (k = 0; k < RS_FFI_MAX; k++) {
+      if (freed[k]) free(freed[k]);
+    }
+    free(sig);
+    return out;
+  }
+  if (strcmp(name, "mem_stats") == 0) {
+    RsDict *d = rs_dict_new();
+    rs_dict_set(d, rs_str("allocs"), rs_int((int64_t)rs_alloc_count));
+    rs_dict_set(d, rs_str("bytes"), rs_int((int64_t)rs_alloc_bytes));
+    rs_dict_set(d, rs_str("regions"), rs_int(rs_region_count));
+    rs_dict_set(d, rs_str("strbufs"), rs_int(rs_strbuf_count));
+    rs_dict_set(d, rs_str("arrays"), rs_int(rs_array_count));
+    rs_dict_set(d, rs_str("io"), rs_int(rs_io_count));
+    rs_dict_set(d, rs_str("ffi_libs"), rs_int(rs_ffi_lib_count));
+    rs_dict_set(d, rs_str("ffi_syms"), rs_int(rs_ffi_sym_count));
+    return rs_dict_val(d);
+  }
+  if (strcmp(name, "set_alloc_hook") == 0) {
+    RsValue fn = rs_deref(rs_first_arg(nargs, args));
+    if (fn.tag != RS_FUNC && fn.tag != RS_NIL) rs_throw("set_alloc_hook expects a function or nil");
+    rs_alloc_hook = fn;
+    return rs_nil();
+  }
     buf_puts(&b, "unknown builtin ");
     buf_puts(&b, name);
     rs_throw_value(rs_str(b.data ? b.data : "unknown builtin"));
   }
   return rs_nil();
 }
+
+
 
 static int rs_is_class_dict(RsValue v) {
   RsValue found;

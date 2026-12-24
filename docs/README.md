@@ -21,6 +21,10 @@ Start with these:
   indentation rules, startup and performance notes.
 - [OBJECT_FORMAT.md](OBJECT_FORMAT.md) - the `.ro` / `.exe` file format.
   My own format; its limitations are listed in the doc.
+- [MEMORY.md](MEMORY.md) - the value model, regions, mutable arrays and
+  string buffers, and the allocator hook.
+- [ABI.md](ABI.md) - the Raskell value representation, calling convention,
+  and the FFI for calling C.
 
 There are also per-editor notes under `editors/` (Vim, Neovim/LazyVim,
 VSCode) if you want highlighting and diagnostics while you write code;

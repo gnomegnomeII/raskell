@@ -72,6 +72,9 @@ end
 - Sockets and TLS over OpenSSL, SHA-256, random bytes, Base64, SQLite.
 - Threads (`spawn`/`await`), channels, value marshalling, and a distributed
   eval node (`raskell serve` / `remote_eval`).
+- Systems layer: regions, mutable arrays and string buffers, stream I/O,
+  a documented ABI with C FFI (`ffi_lib`/`ffi_sym`/`ffi_call`), and an
+  allocator hook.
 - A package format (`.rhspkg`), an LSP server, editor configs for Vim,
   Neovim/LazyVim, Helix, and VSCode.
 - The C compiler cross-targets Linux, macOS and Windows and passes the same

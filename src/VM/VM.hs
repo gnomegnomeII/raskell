@@ -21,7 +21,13 @@ import Uring.Uring (ioUringAvailable)
 import HTTP.HTTP (HTTPResponse (..), httpGet, httpPost, httpRequest)
 import SQLite.SQLite (SQLValue (..), openDB, closeDB, execSQL, querySQL)
 import Net.Net (sha256Hex, base64Encode, base64Decode, randomBytesIO, Conn, openConn, sendConn, recvConn, closeConn)
-import System.IO (hFlush, isEOF, stdin, stdout)
+import System.IO (hFlush, isEOF, stdin, stdout, Handle, openFile, IOMode (..), hClose, hSeek, SeekMode (..), hIsEOF, hIsOpen)
+import Foreign.Ptr (Ptr, FunPtr, castFunPtr, ptrToWordPtr, nullPtr)
+import Foreign.C (CChar, peekCString, newCString)
+import Foreign.Ptr (IntPtr, intPtrToPtr, ptrToIntPtr)
+import Foreign.Marshal.Alloc (mallocBytes, free)
+import System.Posix.DynamicLinker (dlopen, dlsym, dlclose, DL, RTLDFlags (..))
+import Data.Word (Word8)
 import System.IO.Unsafe (unsafePerformIO)
 import Control.Concurrent (forkIO, threadDelay, MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Chan (Chan, newChan, writeChan, readChan)
@@ -389,6 +395,12 @@ builtinNames =
   , "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map"
   , "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture"
   , "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">="
+  , "region_new", "region_alloc", "region_free", "region_bytes"
+  , "strbuf_new", "strbuf_push", "strbuf_str", "strbuf_len"
+  , "arr_new", "arr_push", "arr_get", "arr_set", "arr_len", "arr_pop", "arr_to_list", "arr_from_list"
+  , "io_open", "io_read", "io_write", "io_close", "io_eof", "io_seek", "io_flush"
+  , "ffi_lib", "ffi_sym", "ffi_call", "ffi_close"
+  , "mem_stats", "set_alloc_hook"
   ]
 
 builtinIdOf :: String -> Maybe Int
@@ -1020,9 +1032,492 @@ makeRange lo hi incl = do
       vals = if a <= endVal then map VInt [a .. endVal] else []
   return (VList vals)
 
+
+-- ---- FFI trampolines (general-purpose-register signatures) ----
+
+foreign import ccall "dynamic" rsFfiV0 :: FunPtr (IO ()) -> IO ()
+foreign import ccall "dynamic" rsFfiI0 :: FunPtr (IO Int64) -> IO Int64
+foreign import ccall "dynamic" rsFfiS0 :: FunPtr (IO (Ptr CChar)) -> IO (Ptr CChar)
+foreign import ccall "dynamic" rsFfiV1 :: FunPtr (Int64 -> IO ()) -> Int64 -> IO ()
+foreign import ccall "dynamic" rsFfiI1 :: FunPtr (Int64 -> IO Int64) -> Int64 -> IO Int64
+foreign import ccall "dynamic" rsFfiS1 :: FunPtr (Int64 -> IO (Ptr CChar)) -> Int64 -> IO (Ptr CChar)
+foreign import ccall "dynamic" rsFfiV2 :: FunPtr (Int64 -> Int64 -> IO ()) -> Int64 -> Int64 -> IO ()
+foreign import ccall "dynamic" rsFfiI2 :: FunPtr (Int64 -> Int64 -> IO Int64) -> Int64 -> Int64 -> IO Int64
+foreign import ccall "dynamic" rsFfiS2 :: FunPtr (Int64 -> Int64 -> IO (Ptr CChar)) -> Int64 -> Int64 -> IO (Ptr CChar)
+foreign import ccall "dynamic" rsFfiV3 :: FunPtr (Int64 -> Int64 -> Int64 -> IO ()) -> Int64 -> Int64 -> Int64 -> IO ()
+foreign import ccall "dynamic" rsFfiI3 :: FunPtr (Int64 -> Int64 -> Int64 -> IO Int64) -> Int64 -> Int64 -> Int64 -> IO Int64
+foreign import ccall "dynamic" rsFfiS3 :: FunPtr (Int64 -> Int64 -> Int64 -> IO (Ptr CChar)) -> Int64 -> Int64 -> Int64 -> IO (Ptr CChar)
+foreign import ccall "dynamic" rsFfiV4 :: FunPtr (Int64 -> Int64 -> Int64 -> Int64 -> IO ()) -> Int64 -> Int64 -> Int64 -> Int64 -> IO ()
+foreign import ccall "dynamic" rsFfiI4 :: FunPtr (Int64 -> Int64 -> Int64 -> Int64 -> IO Int64) -> Int64 -> Int64 -> Int64 -> Int64 -> IO Int64
+foreign import ccall "dynamic" rsFfiS4 :: FunPtr (Int64 -> Int64 -> Int64 -> Int64 -> IO (Ptr CChar)) -> Int64 -> Int64 -> Int64 -> Int64 -> IO (Ptr CChar)
+
+-- ---- builtin implementations for the systems layer ----
+
+systemsBuiltin :: VMState -> String -> [Value] -> IO Value
+systemsBuiltin st name args = case name of
+  "region_new" -> do
+    (h, _) <- newRegion
+    return (VInt (fromIntegral h))
+  "region_alloc" -> case args of
+    [h, VInt size] -> do
+      reg <- getRegion (fromIntegral (toInt64V h))
+      if size < 0 then throwVM "region_alloc expects a non-negative size" else return ()
+      ptr <- mallocBytes (fromIntegral size)
+      ps <- readIORef (regPtrs reg)
+      writeIORef (regPtrs reg) (ptr : ps)
+      modifyIORef' (regBytes reg) (+ size)
+      modifyIORef' allocStats (\ (c, b) -> (c + 1, b + fromIntegral size))
+      allocEvent st "region" size
+      return (VInt (fromIntegral (ptrToWordPtr ptr)))
+    _ -> throwVM "region_alloc expects (handle, size)"
+  "region_free" -> case args of
+    [h] -> do
+      reg <- getRegion (fromIntegral (toInt64V h))
+      ps <- readIORef (regPtrs reg)
+      mapM_ free ps
+      writeIORef (regPtrs reg) []
+      writeIORef (regBytes reg) 0
+      return VNil
+    _ -> throwVM "region_free expects a handle"
+  "region_bytes" -> case args of
+    [h] -> do
+      reg <- getRegion (fromIntegral (toInt64V h))
+      b <- readIORef (regBytes reg)
+      return (VInt b)
+    _ -> throwVM "region_bytes expects a handle"
+  "strbuf_new" -> do
+    d <- newIORef ""
+    let sb = StrBufState d
+    h <- nextHandle
+    modifyIORef' strbufTable (Map.insert h sb)
+    return (VInt (fromIntegral h))
+  "strbuf_push" -> case args of
+    [h, v] -> do
+      sb <- getStrBuf (fromIntegral (toInt64V h))
+      case v of
+        VStr s -> do
+          old <- readIORef (sbData sb)
+          writeIORef (sbData sb) (old ++ s)
+          return (VInt (fromIntegral (length (old ++ s))))
+        VSym s -> do
+          old <- readIORef (sbData sb)
+          writeIORef (sbData sb) (old ++ s)
+          return (VInt (fromIntegral (length (old ++ s))))
+        _ -> throwVM "strbuf_push expects a string"
+    _ -> throwVM "strbuf_push expects (handle, string)"
+  "strbuf_str" -> case args of
+    [h] -> do
+      sb <- getStrBuf (fromIntegral (toInt64V h))
+      VStr <$> readIORef (sbData sb)
+    _ -> throwVM "strbuf_str expects a handle"
+  "strbuf_len" -> case args of
+    [h] -> do
+      sb <- getStrBuf (fromIntegral (toInt64V h))
+      s <- readIORef (sbData sb)
+      return (VInt (fromIntegral (length s)))
+    _ -> throwVM "strbuf_len expects a handle"
+  "arr_new" -> do
+    items <- newIORef []
+    let arr = ArrState items
+    h <- nextHandle
+    modifyIORef' arrayTable (Map.insert h arr)
+    return (VInt (fromIntegral h))
+  "arr_push" -> case args of
+    [h, v] -> do
+      arr <- getArr (fromIntegral (toInt64V h))
+      old <- readIORef (arrItems arr)
+      let n = length old
+      if n >= 8 && n `mod` 8 == 0 then allocEvent st "array" 64 else return ()
+      writeIORef (arrItems arr) (old ++ [v])
+      return (VInt (fromIntegral (n + 1)))
+    _ -> throwVM "arr_push expects (handle, value)"
+  "arr_get" -> case args of
+    [h, VInt i] -> do
+      arr <- getArr (fromIntegral (toInt64V h))
+      xs <- readIORef (arrItems arr)
+      if i < 0 || fromIntegral i >= length xs
+        then throwVM "array index out of bounds"
+        else return (xs !! fromIntegral i)
+    _ -> throwVM "arr_get expects (handle, index)"
+  "arr_set" -> case args of
+    [h, VInt i, v] -> do
+      arr <- getArr (fromIntegral (toInt64V h))
+      xs <- readIORef (arrItems arr)
+      if i < 0 || fromIntegral i >= length xs
+        then throwVM "array index out of bounds"
+        else do
+          let (pre, _old : post) = splitAt (fromIntegral i) xs
+          writeIORef (arrItems arr) (pre ++ [v] ++ post)
+          return v
+    _ -> throwVM "arr_set expects (handle, index, value)"
+  "arr_len" -> case args of
+    [h] -> do
+      arr <- getArr (fromIntegral (toInt64V h))
+      xs <- readIORef (arrItems arr)
+      return (VInt (fromIntegral (length xs)))
+    _ -> throwVM "arr_len expects a handle"
+  "arr_pop" -> case args of
+    [h] -> do
+      arr <- getArr (fromIntegral (toInt64V h))
+      xs <- readIORef (arrItems arr)
+      case reverse xs of
+        [] -> return VNil
+        (lastV : restRev) -> do
+          writeIORef (arrItems arr) (reverse restRev)
+          return lastV
+    _ -> throwVM "arr_pop expects a handle"
+  "arr_to_list" -> case args of
+    [h] -> do
+      arr <- getArr (fromIntegral (toInt64V h))
+      xs <- readIORef (arrItems arr)
+      return (VList xs)
+    _ -> throwVM "arr_to_list expects a handle"
+  "arr_from_list" -> case args of
+    [VList xs] -> do
+      items <- newIORef xs
+      let arr = ArrState items
+      h <- nextHandle
+      modifyIORef' arrayTable (Map.insert h arr)
+      return (VInt (fromIntegral h))
+    _ -> throwVM "arr_from_list expects a list"
+  "io_open" -> case args of
+    [VStr path, VStr mode] -> do
+      let m = case mode of
+                "r" -> ReadMode
+                "w" -> WriteMode
+                "a" -> AppendMode
+                "r+" -> ReadWriteMode
+                _ -> ReadMode
+      fh <- openFile path m
+      ioSt <- IoState <$> newIORef fh
+      h <- nextHandle
+      modifyIORef' ioTable (Map.insert h ioSt)
+      return (VInt (fromIntegral h))
+    _ -> throwVM "io_open expects (path, mode)"
+  "io_read" -> case args of
+    [h, VInt n] -> do
+      ioSt <- getIo (fromIntegral (toInt64V h))
+      fh <- readIORef (ioHandle ioSt)
+      if n <= 0
+        then return (VStr "")
+        else do
+          bs <- BS.hGet fh (fromIntegral n)
+          return (VStr (map (chr . fromIntegral) (BS.unpack bs)))
+    _ -> throwVM "io_read expects (handle, count)"
+  "io_write" -> case args of
+    [h, VStr str] -> do
+      ioSt <- getIo (fromIntegral (toInt64V h))
+      fh <- readIORef (ioHandle ioSt)
+      BS.hPut fh (BS.pack (map (fromIntegral . ord) str))
+      return (VInt (fromIntegral (length str)))
+    _ -> throwVM "io_write expects (handle, string)"
+  "io_close" -> case args of
+    [h] -> do
+      ioSt <- getIo (fromIntegral (toInt64V h))
+      fh <- readIORef (ioHandle ioSt)
+      hClose fh
+      return VNil
+    _ -> throwVM "io_close expects a handle"
+  "io_eof" -> case args of
+    [h] -> do
+      ioSt <- getIo (fromIntegral (toInt64V h))
+      fh <- readIORef (ioHandle ioSt)
+      VBool <$> hIsEOF fh
+    _ -> throwVM "io_eof expects a handle"
+  "io_seek" -> case args of
+    [h, VInt off] -> do
+      ioSt <- getIo (fromIntegral (toInt64V h))
+      fh <- readIORef (ioHandle ioSt)
+      hSeek fh AbsoluteSeek (fromIntegral off)
+      return (VBool True)
+    _ -> throwVM "io_seek expects (handle, offset)"
+  "io_flush" -> case args of
+    [h] -> do
+      ioSt <- getIo (fromIntegral (toInt64V h))
+      fh <- readIORef (ioHandle ioSt)
+      hFlush fh
+      return VNil
+    _ -> throwVM "io_flush expects a handle"
+  "ffi_lib" -> case args of
+    [VStr path] -> do
+      dl <- dlopen path [RTLD_NOW, RTLD_LOCAL]
+      h <- nextHandle
+      modifyIORef' ffiLibTable (Map.insert h dl)
+      return (VInt (fromIntegral h))
+    _ -> throwVM "ffi_lib expects a path"
+  "ffi_sym" -> case args of
+    [h, VStr nm] -> do
+      m <- readIORef ffiLibTable
+      case Map.lookup (fromIntegral (toInt64V h)) m of
+        Nothing -> throwVM "invalid ffi library handle"
+        Just dl -> do
+          fp <- dlsym dl nm
+          sh <- nextHandle
+          modifyIORef' ffiSymTable (Map.insert sh fp)
+          return (VInt (fromIntegral sh))
+    _ -> throwVM "ffi_sym expects (library, name)"
+  "ffi_close" -> case args of
+    [h] -> do
+      m <- readIORef ffiLibTable
+      case Map.lookup (fromIntegral (toInt64V h)) m of
+        Nothing -> throwVM "invalid ffi library handle"
+        Just dl -> do
+          _ <- tryDlclose dl
+          modifyIORef' ffiLibTable (Map.delete (fromIntegral (toInt64V h)))
+          return VNil
+    _ -> throwVM "ffi_close expects a handle"
+  "ffi_call" -> case args of
+    [h, VStr sig, VList xs] -> do
+      m <- readIORef ffiSymTable
+      case Map.lookup (fromIntegral (toInt64V h)) m of
+        Nothing -> throwVM "invalid ffi symbol handle"
+        Just fp -> do
+          let (sigArgs, ret) = parseFfiSig sig
+          if length sigArgs > 4
+            then throwVM "ffi_call supports at most 4 arguments"
+            else if any (== 'd') sigArgs
+              then throwVM "double arguments in ffi_call need the native runtime (raskellcc)"
+              else if length xs /= length sigArgs
+                then throwVM "ffi_call argument count does not match signature"
+                else do
+                  prepared <- mapM ffiArgOf (zip sigArgs xs)
+                  v <- ffiRun fp sigArgs ret (map fst prepared)
+                  mapM_ (\ a -> if a == 0 then return () else free (ffiAddrPtr a)) (map snd prepared)
+                  return v
+    _ -> throwVM "ffi_call expects (symbol, signature, args)"
+  "mem_stats" -> do
+    (ac, ab) <- readIORef allocStats
+    rm <- readIORef regionTable
+    sm <- readIORef strbufTable
+    am <- readIORef arrayTable
+    im <- readIORef ioTable
+    lm <- readIORef ffiLibTable
+    ym <- readIORef ffiSymTable
+    return (VDict
+      [ (VStr "allocs", VInt (fromIntegral ac))
+      , (VStr "bytes", VInt (fromIntegral ab))
+      , (VStr "regions", VInt (fromIntegral (Map.size rm)))
+      , (VStr "strbufs", VInt (fromIntegral (Map.size sm)))
+      , (VStr "arrays", VInt (fromIntegral (Map.size am)))
+      , (VStr "io", VInt (fromIntegral (Map.size im)))
+      , (VStr "ffi_libs", VInt (fromIntegral (Map.size lm)))
+      , (VStr "ffi_syms", VInt (fromIntegral (Map.size ym)))
+      ])
+  "set_alloc_hook" -> case args of
+    [fn] -> case fn of
+      VFunc _ _ -> writeIORef allocHookFn (Just fn) >> return VNil
+      VPartial _ _ -> writeIORef allocHookFn (Just fn) >> return VNil
+      VBuiltin _ -> writeIORef allocHookFn (Just fn) >> return VNil
+      VNil -> writeIORef allocHookFn Nothing >> return VNil
+      _ -> throwVM "set_alloc_hook expects a function or nil"
+    _ -> throwVM "set_alloc_hook expects a function"
+  _ -> throwVM ("unknown systems builtin " ++ name)
+  where
+    toInt64V v = case v of
+      VInt n -> n
+      _ -> 0
+
+
+ffiArgOf :: (Char, Value) -> IO (Int64, Int64)
+ffiArgOf (kind, v) =
+  case kind of
+    's' -> case v of
+             VStr str -> do
+               p <- newCString str
+               return (ffiPtrAddr p, ffiPtrAddr p)
+             VSym str -> do
+               p <- newCString str
+               return (ffiPtrAddr p, ffiPtrAddr p)
+             _ -> throwVM "ffi string argument expected"
+    _ -> return (valueOf v, 0)
+  where
+    valueOf val = case val of
+      VInt n -> n
+      VBool b -> if b then 1 else 0
+      _ -> 0
+
+ffiPtrAddr :: Ptr CChar -> Int64
+ffiPtrAddr = fromIntegral . ptrToIntPtr
+
+ffiAddrPtr :: Int64 -> Ptr CChar
+ffiAddrPtr = intPtrToPtr . fromIntegral
+
+parseFfiSig :: String -> ([Char], Char)
+parseFfiSig sig =
+  let (a, b) = break (== ')') sig
+      retC = case drop 1 b of
+               (c : _) -> c
+               [] -> 'i'
+  in (filter (`elem` "idps") a, retC)
+
+ffiRun :: FunPtr () -> [Char] -> Char -> [Int64] -> IO Value
+ffiRun fp sigArgs ret gpVals = do
+  r <- case (length sigArgs, ret, gpVals) of
+    (0, 's', []) -> do
+      p <- rsFfiS0 (castFunPtr fp)
+      strFromC p
+    (0, 'v', []) -> rsFfiV0 (castFunPtr fp) >> return VNil
+    (0, _, []) -> VInt <$> rsFfiI0 (castFunPtr fp)
+    (1, 's', [a]) -> do
+      p <- rsFfiS1 (castFunPtr fp) a
+      strFromC p
+    (1, 'v', [a]) -> rsFfiV1 (castFunPtr fp) a >> return VNil
+    (1, _, [a]) -> VInt <$> rsFfiI1 (castFunPtr fp) a
+    (2, 's', [a, b]) -> do
+      p <- rsFfiS2 (castFunPtr fp) a b
+      strFromC p
+    (2, 'v', [a, b]) -> rsFfiV2 (castFunPtr fp) a b >> return VNil
+    (2, _, [a, b]) -> VInt <$> rsFfiI2 (castFunPtr fp) a b
+    (3, 's', [a, b, c]) -> do
+      p <- rsFfiS3 (castFunPtr fp) a b c
+      strFromC p
+    (3, 'v', [a, b, c]) -> rsFfiV3 (castFunPtr fp) a b c >> return VNil
+    (3, _, [a, b, c]) -> VInt <$> rsFfiI3 (castFunPtr fp) a b c
+    (4, 's', [a, b, c, d]) -> do
+      p <- rsFfiS4 (castFunPtr fp) a b c d
+      strFromC p
+    (4, 'v', [a, b, c, d]) -> rsFfiV4 (castFunPtr fp) a b c d >> return VNil
+    (4, _, [a, b, c, d]) -> VInt <$> rsFfiI4 (castFunPtr fp) a b c d
+    _ -> throwVM "ffi_call supports at most 4 arguments"
+  return r
+
+strFromC :: Ptr CChar -> IO Value
+strFromC p
+  | p == nullPtr = return (VStr "")
+  | otherwise = do
+      str <- peekCString p
+      free p
+      return (VStr str)
+
+tryDlclose :: DL -> IO ()
+tryDlclose dl = do
+  _ <- dlclose dl
+  return ()
+
+-- ---- systems layer: regions, mutable collections, io, ffi, allocator hook ----
+
+data RegionState = RegionState
+  { regPtrs :: IORef [Ptr ()]
+  , regBytes :: IORef Int64
+  }
+
+data StrBufState = StrBufState
+  { sbData :: IORef String
+  }
+
+data ArrState = ArrState
+  { arrItems :: IORef [Value]
+  }
+
+data IoState = IoState
+  { ioHandle :: IORef Handle
+  }
+
+{-# NOINLINE regionTable #-}
+regionTable :: IORef (Map.Map Int RegionState)
+regionTable = unsafePerformIO (newIORef Map.empty)
+
+{-# NOINLINE strbufTable #-}
+strbufTable :: IORef (Map.Map Int StrBufState)
+strbufTable = unsafePerformIO (newIORef Map.empty)
+
+{-# NOINLINE arrayTable #-}
+arrayTable :: IORef (Map.Map Int ArrState)
+arrayTable = unsafePerformIO (newIORef Map.empty)
+
+{-# NOINLINE ioTable #-}
+ioTable :: IORef (Map.Map Int IoState)
+ioTable = unsafePerformIO (newIORef Map.empty)
+
+{-# NOINLINE ffiLibTable #-}
+ffiLibTable :: IORef (Map.Map Int DL)
+ffiLibTable = unsafePerformIO (newIORef Map.empty)
+
+{-# NOINLINE ffiSymTable #-}
+ffiSymTable :: IORef (Map.Map Int (FunPtr ()))
+ffiSymTable = unsafePerformIO (newIORef Map.empty)
+
+{-# NOINLINE handleCounter #-}
+handleCounter :: IORef Int
+handleCounter = unsafePerformIO (newIORef 0)
+
+{-# NOINLINE allocStats #-}
+allocStats :: IORef (Int, Int)
+allocStats = unsafePerformIO (newIORef (0, 0))
+
+{-# NOINLINE allocHookFn #-}
+allocHookFn :: IORef (Maybe Value)
+allocHookFn = unsafePerformIO (newIORef Nothing)
+
+{-# NOINLINE allocInEvent #-}
+allocInEvent :: IORef Bool
+allocInEvent = unsafePerformIO (newIORef False)
+
+nextHandle :: IO Int
+nextHandle = atomicModifyIORef' handleCounter (\k -> (k + 1, k + 1))
+
+newRegion :: IO (Int, RegionState)
+newRegion = do
+  ps <- newIORef []
+  by <- newIORef 0
+  let rs = RegionState ps by
+  h <- nextHandle
+  modifyIORef' regionTable (Map.insert h rs)
+  return (h, rs)
+
+getRegion :: Int -> IO RegionState
+getRegion h = do
+  m <- readIORef regionTable
+  case Map.lookup h m of
+    Just r -> return r
+    Nothing -> throwVM "invalid region handle"
+
+getStrBuf :: Int -> IO StrBufState
+getStrBuf h = do
+  m <- readIORef strbufTable
+  case Map.lookup h m of
+    Just b -> return b
+    Nothing -> throwVM "invalid strbuf handle"
+
+getArr :: Int -> IO ArrState
+getArr h = do
+  m <- readIORef arrayTable
+  case Map.lookup h m of
+    Just a -> return a
+    Nothing -> throwVM "invalid array handle"
+
+getIo :: Int -> IO IoState
+getIo h = do
+  m <- readIORef ioTable
+  case Map.lookup h m of
+    Just i -> return i
+    Nothing -> throwVM "invalid io handle"
+
+allocEvent :: VMState -> String -> Int64 -> IO ()
+allocEvent st kind bytes = do
+  inEv <- readIORef allocInEvent
+  hook <- readIORef allocHookFn
+  case (inEv, hook) of
+    (False, Just fn) -> do
+      writeIORef allocInEvent True
+      _ <- callValue st fn [VStr kind, VInt bytes]
+      writeIORef allocInEvent False
+    _ -> return ()
+
+systemsNames :: [String]
+systemsNames =
+  [ "region_new", "region_alloc", "region_free", "region_bytes"
+  , "strbuf_new", "strbuf_push", "strbuf_str", "strbuf_len"
+  , "arr_new", "arr_push", "arr_get", "arr_set", "arr_len", "arr_pop", "arr_to_list", "arr_from_list"
+  , "io_open", "io_read", "io_write", "io_close", "io_eof", "io_seek", "io_flush"
+  , "ffi_lib", "ffi_sym", "ffi_call", "ffi_close"
+  , "mem_stats", "set_alloc_hook"
+  ]
+
 callBuiltin :: VMState -> Int -> [Value] -> IO Value
 callBuiltin st bid args
   | isHoPartial bid args = return (VPartial bid args)
+  | builtinName bid `elem` systemsNames = systemsBuiltin st (builtinName bid) args
   | otherwise =
   case builtinName bid of
     "$write" -> writeValues st True args

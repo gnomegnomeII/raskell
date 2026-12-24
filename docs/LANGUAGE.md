@@ -579,6 +579,31 @@ raskell run                 # run the project entry
 raskell check               # type check the project
 ```
 
+### Handles: regions, arrays, buffers, I/O, FFI
+
+Both implementations ship a systems layer with explicit lifetimes and a C
+FFI. The short version:
+
+```haskell
+reg = region_new()
+p = region_alloc reg 4096
+a = arr_new()
+arr_push a 10
+buf = strbuf_new()
+strbuf_push buf "hi"
+f = io_open "log.txt" "w"
+io_write f "entry\n"
+io_close f
+lib = ffi_lib "./libmylib.so"
+sq = ffi_sym lib "rs_square"
+puts (ffi_call sq "i)i" [7])
+puts (mem_stats()).regions
+```
+
+The full rules - lifetimes, the allocator hook (`set_alloc_hook`), signature
+strings, and the value representation - are in
+[MEMORY.md](MEMORY.md) and [ABI.md](ABI.md).
+
 ### Native compiler (C)
 
 `native/` contains a second implementation of the compiler written in C99.

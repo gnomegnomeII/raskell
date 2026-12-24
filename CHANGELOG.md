@@ -5,6 +5,37 @@ All notable changes to Raskell will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-25
+
+### Added
+- Systems layer, identical in both implementations:
+  - Memory & lifetime management: regions (`region_new`/`region_alloc`/
+    `region_free`/`region_bytes`) as explicit arenas over raw bytes
+  - Mutable collections: growable arrays (`arr_new`, `arr_push`, `arr_get`,
+    `arr_set`, `arr_len`, `arr_pop`, `arr_to_list`, `arr_from_list`) and
+    string buffers (`strbuf_new`, `strbuf_push`, `strbuf_str`, `strbuf_len`)
+  - Stream I/O: `io_open`, `io_read`, `io_write`, `io_seek`, `io_eof`,
+    `io_flush`, `io_close` over FILE handles
+  - Allocator hook: `set_alloc_hook` observes region/array/strbuf
+    allocation events; `mem_stats()` reports process totals and live
+    handle counts
+  - Own ABI with FFI: value representation and calling convention
+    documented in docs/ABI.md; `ffi_lib`/`ffi_sym`/`ffi_call`/`ffi_close`
+    call C through signature-driven trampolines (31 argument patterns,
+    GP/FP register routing, up to 4 arguments, string copies both ways);
+    demo in examples/ffi_demo.rhs with examples/ffi/mylib.c
+- docs/MEMORY.md and docs/ABI.md; docs/README.md and docs/LANGUAGE.md link
+  them
+- tests/run_native.sh: golden suite through raskellcc with build timeouts
+  sized for slower hosts (donut compiles in ~10 s here, 180 s budget)
+- examples/donut.rhs: rotating shaded ASCII donut, pure Raskell (series
+  trigonometry, perspective projection, per-row z-buffer, luminance ramp);
+  32nd golden case, byte-identical output in VM and native
+
+### Fixed
+- Native suite timeouts no longer fail slow compiles (donut case)
+- io_test.tmp test artifact is gitignored
+
 ## [1.0.0] - 2026-12-25
 
 Raskell 1.0: the language, its two implementations, and the toolchain are

@@ -1,0 +1,37 @@
+reg = region_new()
+region_alloc reg 64
+region_alloc reg 128
+puts (region_bytes reg)
+buf = strbuf_new()
+strbuf_push buf "hello, "
+strbuf_push buf "world"
+puts (strbuf_str buf)
+puts (strbuf_len buf)
+a = arr_new()
+arr_push a 10
+arr_push a 20
+arr_set a 0 99
+puts [arr_get a 0, arr_get a 1, arr_len a]
+puts (arr_pop a)
+puts (arr_to_list a)
+xs = arr_from_list [1, 2, 3]
+puts (arr_get xs 2)
+h = io_open "io_test.tmp" "w"
+io_write h "line one\nline two\n"
+io_close h
+r = io_open "io_test.tmp" "r"
+puts (io_read r 8)
+io_seek r 9
+puts (io_read r 4)
+io_close r
+st = mem_stats()
+puts [st.regions, st.arrays, st.strbufs, st.io]
+seen = arr_new()
+set_alloc_hook { |kind, n| arr_push seen [kind, n] }
+r2 = region_new()
+region_alloc r2 32
+puts (arr_to_list seen)
+set_alloc_hook nil
+region_free reg
+puts (region_bytes reg)
+region_free r2

@@ -1,0 +1,10 @@
+lib = ffi_lib "examples/ffi/libmylib.so"
+
+add2 = ffi_sym lib "rs_add2"
+puts (ffi_call add2 "ii)i" [20, 22])
+
+mul3 = ffi_sym lib "rs_mul3"
+puts (ffi_call mul3 "iii)i" [2, 3, 7])
+
+greet = ffi_sym lib "rs_greet"
+puts (ffi_call greet "s)s" ["raskell"])
