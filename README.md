@@ -58,9 +58,11 @@ end
 
 - The language: functions, pattern matching, guards, classes with
   inheritance and `super`, `attr` accessors, blocks, comprehensions (list
-  and dict), pipelines, ranges, dicts, string interpolation, try/catch,
-  mutable locals, refs, `lazy`/`force`, `break`/`next`, and a module system
-  with `import`.
+  and dict), pipelines, ranges, dicts, string interpolation, slices,
+  destructuring assignment, `in`/`not in` membership, bitwise operators,
+  `sprintf` formatting, universal iteration (`for ch in "str"`,
+  `for [k, v] in dict`), try/catch, mutable locals, refs, `lazy`/`force`,
+  `break`/`next`, and a module system with `import`.
 - A bytecode compiler, an optimizing pass, a verifier, and a stack VM.
 - A JIT that turns hot functions into native code through clang and dlopen.
 - An assembler for the VM's own instruction set, with binary

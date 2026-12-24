@@ -292,20 +292,85 @@ sumAll [x, ...rest] = x + sumAll rest
 
 ```
 .  ()  []            postfix
--  !                 unary
+-  !  ~              unary (negate, not, bitwise complement)
 **                   power
 * / %                multiplicative
 + -                  additive
-++ <<                concat
+& ^ >>               bitwise and, xor, shift right
+++ <<                concat (on ints both shift left)
 :                    cons
 .. ...               ranges
 == != < > <= >=      comparison
+x in xs, x not in xs membership (lists, strings, dicts)
 &&                   and
 ||                   or
 |>                   pipe
 $                    application
 =  += -= *= %=       assignment
 ```
+
+`in` and `not in` test membership: lists check elements, strings check
+substrings, dicts check keys:
+
+```haskell
+puts (2 in [1, 2, 3])        -- true
+puts ("ell" in "hello")      -- true
+puts ("a" in {a: 1})         -- true
+```
+
+## Slices
+
+Indexing with a range takes a slice. Bounds are inclusive and clamp to the
+collection; an open end means "from the start" or "to the end":
+
+```haskell
+xs = [10, 20, 30, 40]
+xs[1..2]        -- [20, 30]
+xs[2..]         -- [30, 40]
+xs[..1]         -- [10, 20]
+"abcdef"[2..]   -- "cdef"
+```
+
+## Destructuring assignment
+
+A bracketed list of names on the left of `=` binds each element:
+
+```haskell
+[a, b, c] = [10, 20, 30]
+[p, q] = [q, p]        -- swap
+```
+
+The right side is evaluated once; missing elements bind `nil`.
+
+## Formatting
+
+`sprintf` is printf-style formatting for when interpolation is not enough:
+
+```haskell
+sprintf "pi=%.2f pct=%d%%" 3.14159 45   -- "pi=3.14 pct=45%"
+sprintf "%05d|%x|%s!" 42 255 "ok"       -- "00042|ff|ok!"
+```
+
+Specifiers: `%d %i %u %s %f %e %g %x %X %o %c %%`, with `-`/`0` flags,
+width and precision. Bases: `int_of_base "ff" 16` parses, `to_s_base 255 16`
+prints (bases 2..36, case-insensitive input).
+
+## Iterating anything
+
+`for` loops and comprehension generators accept lists, strings (characters),
+dicts (as `[key, value]` pairs), ranges, and single values:
+
+```haskell
+for ch in "abc"
+  puts ch
+end
+
+for [k, v] in {x: 1, y: 2}
+  puts "#{k}=#{v}"
+end
+```
+
+The conversion is also available directly as `items value`.
 
 ## Exceptions
 
@@ -401,7 +466,8 @@ Loaded automatically: `identity`, `const`, `flip`, `compose`, `curry2`,
 `concatMap`, `times2`, `trace`, `assertEq`, `apply`, `foldr`, `scanl`,
 `takeWhile`, `dropWhile`, `iterate`, `filterMap`, `mapWithIndex`, `words`,
 `unwords`, `lines`, `unlines`, `capitalize`, `mapValues`, `lcm`, `factorial`,
-`isPrime`, `primes`, `clampTo`.
+`isPrime`, `primes`, `clampTo`, `roundTo`, `minOf`, `maxOf`, `sortDesc`,
+`padLeft`, `padRight`, `spaces`.
 
 ## Packages
 

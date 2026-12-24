@@ -537,7 +537,8 @@ static const char *builtin_names_table[] = {
   "arr_new", "arr_push", "arr_get", "arr_set", "arr_len", "arr_pop", "arr_to_list", "arr_from_list",
   "io_open", "io_read", "io_write", "io_close", "io_eof", "io_seek", "io_flush",
   "ffi_lib", "ffi_sym", "ffi_call", "ffi_close",
-  "mem_stats", "set_alloc_hook", NULL
+  "mem_stats", "set_alloc_hook",
+  "&", "^", ">>", "bnot", "items", "slice", "sprintf", "int_of_base", "to_s_base", NULL
 };
 
 static int is_builtin_name(const char *name) {

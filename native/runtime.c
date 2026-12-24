@@ -1496,6 +1496,7 @@ static const char *rs_builtin_names[] = {
   "io_open", "io_read", "io_write", "io_close", "io_eof", "io_seek", "io_flush",
   "ffi_lib", "ffi_sym", "ffi_call", "ffi_close",
   "mem_stats", "set_alloc_hook",
+  "&", "^", ">>", "bnot", "items", "slice", "sprintf", "int_of_base", "to_s_base",
   NULL
 };
 
@@ -3106,6 +3107,210 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     RsValue body = rs_deref(rs_arg(nargs, args, 2));
     RsValue hdrs = rs_deref(rs_arg(nargs, args, 3));
     return rs_http_request(meth.s, url.s, body.s, hdrs.tag == RS_DICT ? hdrs.dict : NULL);
+  }
+
+  if (strcmp(name, "&") == 0) {
+    RsValue a = rs_deref(rs_first_arg(nargs, args));
+    RsValue b = rs_deref(rs_arg(nargs, args, 1));
+    if (a.tag != RS_INT || b.tag != RS_INT) rs_throw("undefined & for non-int");
+    return rs_int(a.i & b.i);
+  }
+  if (strcmp(name, "^") == 0) {
+    RsValue a = rs_deref(rs_first_arg(nargs, args));
+    RsValue b = rs_deref(rs_arg(nargs, args, 1));
+    if (a.tag != RS_INT || b.tag != RS_INT) rs_throw("undefined ^ for non-int");
+    return rs_int(a.i ^ b.i);
+  }
+  if (strcmp(name, ">>") == 0) {
+    RsValue a = rs_deref(rs_first_arg(nargs, args));
+    RsValue b = rs_deref(rs_arg(nargs, args, 1));
+    int64_t sh;
+    if (a.tag != RS_INT || b.tag != RS_INT) rs_throw("undefined >> for non-int");
+    sh = b.i < 0 ? 0 : (b.i > 63 ? 63 : b.i);
+    return rs_int(a.i >> sh);
+  }
+  if (strcmp(name, "bnot") == 0) {
+    RsValue a = rs_deref(rs_first_arg(nargs, args));
+    if (a.tag != RS_INT) rs_throw("undefined ~ for non-int");
+    return rs_int(~a.i);
+  }
+  if (strcmp(name, "items") == 0) {
+    RsValue v = rs_deref(rs_first_arg(nargs, args));
+    RsList *out;
+    size_t k;
+    if (v.tag == RS_LIST) return v;
+    out = rs_list_new();
+    if (v.tag == RS_STR || v.tag == RS_SYM) {
+      for (k = 0; k < v.slen; k++) rs_list_push(out, rs_strn(v.s + k, 1));
+      return rs_list_val(out);
+    }
+    if (v.tag == RS_DICT) {
+      for (k = 0; k < v.dict->len; k++) {
+        RsList *pair = rs_list_new();
+        rs_list_push(pair, v.dict->items[k].key);
+        rs_list_push(pair, v.dict->items[k].val);
+        rs_list_push(out, rs_list_val(pair));
+      }
+      return rs_list_val(out);
+    }
+    if (v.tag == RS_NIL) return rs_list_val(out);
+    rs_list_push(out, v);
+    return rs_list_val(out);
+  }
+  if (strcmp(name, "slice") == 0) {
+    RsValue coll = rs_deref(rs_first_arg(nargs, args));
+    int64_t lo = rs_to_int64(rs_arg(nargs, args, 1));
+    int64_t hi = rs_to_int64(rs_arg(nargs, args, 2));
+    size_t len = rs_length(coll);
+    RsList *out;
+    int64_t k;
+    if (lo < 0) lo = 0;
+    if (lo > (int64_t)len) lo = (int64_t)len;
+    if (hi < 0) hi = (int64_t)len - 1;
+    if (hi > (int64_t)len - 1) hi = (int64_t)len - 1;
+    if (coll.tag == RS_LIST) {
+      out = rs_list_new();
+      for (k = lo; k <= hi; k++) rs_list_push(out, coll.list->items[k]);
+      return rs_list_val(out);
+    }
+    if (coll.tag == RS_STR || coll.tag == RS_SYM) {
+      if (hi < lo) return rs_str("");
+      return rs_strn(coll.s + lo, (size_t)(hi - lo + 1));
+    }
+    if (coll.tag == RS_NIL) return rs_str("");
+    rs_throw("slice expects a list or string");
+    return rs_nil();
+  }
+  if (strcmp(name, "sprintf") == 0) {
+    RsValue fmtv = rs_deref(rs_first_arg(nargs, args));
+    RsBuf b;
+    size_t fi = 0;
+    int ai = 1;
+    char tmp[512];
+    if (fmtv.tag != RS_STR && fmtv.tag != RS_SYM) rs_throw("sprintf expects a format string");
+    buf_init(&b);
+    while (fi < fmtv.slen) {
+      char c = fmtv.s[fi];
+      if (c != '%') {
+        buf_putc(&b, c);
+        fi++;
+        continue;
+      }
+      fi++;
+      if (fi < fmtv.slen && fmtv.s[fi] == '%') {
+        buf_putc(&b, '%');
+        fi++;
+        continue;
+      }
+      {
+        char flags[8];
+        int nflags = 0;
+        char width[16];
+        int nwidth = 0;
+        int has_prec = 0;
+        char prec[16];
+        int nprec = 0;
+        char spec = 0;
+        size_t wrote;
+        char cfmt[48];
+        while (fi < fmtv.slen && (fmtv.s[fi] == '-' || fmtv.s[fi] == '0') && nflags < 7) flags[nflags++] = fmtv.s[fi++];
+        while (fi < fmtv.slen && fmtv.s[fi] >= '0' && fmtv.s[fi] <= '9' && nwidth < 15) width[nwidth++] = fmtv.s[fi++];
+        if (fi < fmtv.slen && fmtv.s[fi] == '.') {
+          has_prec = 1;
+          fi++;
+          while (fi < fmtv.slen && fmtv.s[fi] >= '0' && fmtv.s[fi] <= '9' && nprec < 15) prec[nprec++] = fmtv.s[fi++];
+        }
+        if (fi < fmtv.slen) spec = fmtv.s[fi++];
+        flags[nflags] = 0;
+        width[nwidth] = 0;
+        prec[nprec] = 0;
+        if (spec == 's') {
+          RsValue v = rs_deref(rs_arg(nargs, args, ai));
+          char *sv = rs_to_cstr(v, 0);
+          snprintf(cfmt, sizeof(cfmt), "%%%s%ss", flags, width);
+          wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, sv);
+          free(sv);
+          ai++;
+        } else if (spec == 'd' || spec == 'i' || spec == 'u') {
+          int64_t iv = rs_to_int64(rs_arg(nargs, args, ai));
+          snprintf(cfmt, sizeof(cfmt), "%%%s%s%s%sll%c", flags, width, has_prec ? "." : "", has_prec ? prec : "", spec);
+          wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, iv);
+          ai++;
+        } else if (spec == 'x' || spec == 'X' || spec == 'o') {
+          int64_t iv = rs_to_int64(rs_arg(nargs, args, ai));
+          snprintf(cfmt, sizeof(cfmt), "%%%s%sll%c", flags, width, spec);
+          wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, iv);
+          ai++;
+        } else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G') {
+          double dv = rs_to_double_value(rs_arg(nargs, args, ai));
+          snprintf(cfmt, sizeof(cfmt), "%%%s%s.%s%c", flags, width, has_prec ? (nprec ? prec : "6") : "6", spec);
+          wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, dv);
+          ai++;
+        } else if (spec == 'c') {
+          int64_t iv = rs_to_int64(rs_arg(nargs, args, ai));
+          snprintf(cfmt, sizeof(cfmt), "%%%s%sc", flags, width);
+          wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, (int)iv);
+          ai++;
+        } else {
+          tmp[0] = '%';
+          tmp[1] = spec ? spec : 0;
+          tmp[2] = 0;
+          wrote = 2;
+        }
+        buf_write(&b, tmp, wrote > sizeof(tmp) ? sizeof(tmp) : wrote);
+      }
+    }
+    return rs_strn(b.data ? b.data : "", b.len);
+  }
+  if (strcmp(name, "int_of_base") == 0) {
+    RsValue sv = rs_deref(rs_first_arg(nargs, args));
+    int64_t base = rs_to_int64(rs_arg(nargs, args, 1));
+    const char *digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    int64_t sign = 1;
+    int64_t acc = 0;
+    size_t k = 0;
+    if (base < 2 || base > 36) rs_throw("int_of_base expects a base between 2 and 36");
+    if (sv.tag != RS_STR && sv.tag != RS_SYM) rs_throw("int_of_base expects a string");
+    if (sv.slen > 0 && (sv.s[0] == '-' || sv.s[0] == '+')) {
+      sign = sv.s[0] == '-' ? -1 : 1;
+      k = 1;
+    }
+    if (k >= sv.slen) rs_throw("int_of_base: empty number");
+    for (; k < sv.slen; k++) {
+      const char *hit = strchr(digits, (char)tolower((unsigned char)sv.s[k]));
+      int64_t d;
+      if (!hit) rs_throw("int_of_base: invalid digit");
+      d = (int64_t)(hit - digits);
+      if (d >= base) rs_throw("int_of_base: invalid digit for base");
+      acc = acc * base + d;
+    }
+    return rs_int(sign * acc);
+  }
+  if (strcmp(name, "to_s_base") == 0) {
+    int64_t n = rs_to_int64(rs_first_arg(nargs, args));
+    int64_t base = rs_to_int64(rs_arg(nargs, args, 1));
+    const char *digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+    char buf[80];
+    int bi = 0;
+    int negative = n < 0;
+    uint64_t v = negative ? (uint64_t)(-n) : (uint64_t)n;
+    if (base < 2 || base > 36) rs_throw("to_s_base expects a base between 2 and 36");
+    if (v == 0) {
+      buf[bi++] = '0';
+    } else {
+      while (v > 0 && bi < 78) {
+        buf[bi++] = digits[v % (uint64_t)base];
+        v /= (uint64_t)base;
+      }
+    }
+    if (negative) buf[bi++] = '-';
+    {
+      char *out = rs_xmalloc((size_t)bi + 1);
+      int k;
+      for (k = 0; k < bi; k++) out[k] = buf[bi - 1 - k];
+      out[bi] = 0;
+      return rs_strn(out, (size_t)bi);
+    }
   }
   if (strcmp(name, "+") == 0) { rs_require_args(name, nargs, 2); return rs_add(args[0], args[1]); }
   if (strcmp(name, "-") == 0) {

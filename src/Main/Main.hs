@@ -36,7 +36,7 @@ import System.Process (rawSystem)
 import qualified Data.ByteString as BS
 
 versionStr :: String
-versionStr = "Raskell 1.0.1"
+versionStr = "Raskell 1.1.0"
 
 usage :: String
 usage = unlines

@@ -5,6 +5,32 @@ All notable changes to Raskell will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-25
+
+### Added
+- Membership operators `in` / `not in` for lists (elements), strings
+  (substrings) and dicts (keys); expression-level, both implementations
+- Slices with inclusive, clamping, open-ended bounds: `xs[1..2]`, `xs[2..]`,
+  `xs[..1]`, `xs[..]` over lists and strings
+- Destructuring assignment: `[a, b, c] = expr` (right side evaluated once,
+  swap idiom works), nested statements and top level
+- `sprintf fmt args...` printf-style formatting: `%d %i %u %s %f %e %g %x
+  %X %o %c %%` with `-`/`0` flags, width and precision
+- Bitwise operators on integers: `&`, `^`, `>>`, unary `~`
+- Universal iteration: `for` loops and comprehension generators accept
+  strings (as characters), dicts (as `[key, value]` pairs), ranges and
+  single values, via the `items` builtin
+- Base conversion: `int_of_base str base` and `to_s_base n base` (2..36)
+- Prelude: `roundTo`, `minOf`, `maxOf`, `sortDesc`, `padLeft`, `padRight`,
+  `spaces`
+- Golden case `features` covering all of the above; 34 cases now pass with
+  identical output on both implementations
+
+### Changed
+- `in` inside a `let` binding's value still terminates the binding
+  (`let x = 1 in x` parses as before); everywhere else it is the membership
+  operator
+
 ## [1.0.1] - 2026-12-25
 
 ### Added

@@ -1,0 +1,25 @@
+puts [1, 2, 3] in [1, 2, 3]
+puts (5 in [1, 2])
+puts ("ell" in "hello")
+puts (5 not in [1, 2])
+puts [1, 2, 3, 4][1..2]
+puts "abcdef"[2..]
+puts "abcdef"[..2]
+x = [10, 20, 30]
+[a, b, c] = x
+puts [a, b, c]
+puts 6 & 3
+puts 6 ^ 3
+puts 6 >> 1
+puts ~5
+for ch in "abc"
+  puts ch
+end
+d = {x: 1, y: 2}
+for [k, v] in d
+  puts "#{k}=#{v}"
+end
+puts (sprintf "pi=%.2f pct=%d%%" 3.14159 45)
+puts (sprintf "%05d|%x|%s!" 42 255 "ok")
+puts (int_of_base "ff" 16)
+puts (to_s_base 255 16)

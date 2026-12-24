@@ -5,11 +5,12 @@ import Control.Monad (forM_, when, unless)
 import Data.Array (Array, array, bounds, elems, listArray, (!))
 import Data.Array.IO (IOArray, newListArray)
 import Data.Array.Base (unsafeRead, unsafeWrite)
-import Data.Bits ((.&.), shiftL, shiftR)
-import Data.Char (chr, isAlphaNum, isDigit, isLower, isSpace, isUpper, ord, toLower, toUpper)
+import Data.Bits ((.&.), complement, shiftL, shiftR, shiftR, xor)
+import Data.Char (chr, digitToInt, isAlphaNum, isDigit, isHexDigit, isLower, isSpace, isUpper, ord, toLower, toUpper)
 import Data.Int (Int64)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef, atomicModifyIORef', modifyIORef')
 import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort, sortBy)
+import Numeric (showEFloat, showFFloat, showHex, showOct)
 import Data.Ord (comparing)
 import qualified Data.Map as Map
 import System.CPUTime (getCPUTime)
@@ -211,6 +212,158 @@ opPow a b =
       dy <- toNumDouble b
       return (VFloat (dx ** dy))
 
+
+-- ---- numeric / string helper builtins ----
+
+opBitAnd :: Value -> Value -> IO Value
+opBitAnd (VInt a) (VInt b) = return (VInt (a .&. b))
+opBitAnd a b = throwVM ("undefined & for " ++ typeName a ++ " and " ++ typeName b)
+
+opBitXor :: Value -> Value -> IO Value
+opBitXor (VInt a) (VInt b) = return (VInt (a `xor` b))
+opBitXor a b = throwVM ("undefined ^ for " ++ typeName a ++ " and " ++ typeName b)
+
+opShiftR :: Value -> Value -> IO Value
+opShiftR (VInt a) (VInt b) = return (VInt (a `shiftR` fromIntegral (max 0 (min 63 b))))
+opShiftR a b = throwVM ("undefined >> for " ++ typeName a ++ " and " ++ typeName b)
+
+opBnot :: Value -> IO Value
+opBnot (VInt a) = return (VInt (complement a))
+opBnot v = throwVM ("undefined ~ for " ++ typeName v)
+
+iterateAll :: Value -> Value
+iterateAll (VList xs) = VList xs
+iterateAll (VStr s) = VList (map (VStr . (: [])) s)
+iterateAll (VDict kvs) = VList [VList [k, v] | (k, v) <- kvs]
+iterateAll VNil = VList []
+iterateAll v = VList [v]
+
+sliceValue :: Value -> Value -> Value -> IO Value
+sliceValue coll loV hiV = do
+  lo <- clampLo loV
+  hi <- clampHi hiV len
+  case coll of
+    VList xs -> return (VList (take (hi - lo + 1) (drop lo xs)))
+    VStr str -> return (VStr (take (hi - lo + 1) (drop lo str)))
+    VNil -> return (VList [])
+    _ -> throwVM "slice expects a list or string"
+  where
+    len = case coll of
+            VList xs -> length xs
+            VStr str -> length str
+            _ -> 0
+    clampLo v = case v of
+                  VInt n -> return (max 0 (min (max 0 len) (fromIntegral n)))
+                  _ -> throwVM "slice expects integer bounds"
+    clampHi v l = case v of
+                    VInt n -> return (if n < 0 then l - 1 else min (l - 1) (fromIntegral n))
+                    _ -> throwVM "slice expects integer bounds"
+
+sprintfRun :: String -> [Value] -> String
+sprintfRun fmt vals = go fmt vals
+  where
+    go [] _ = []
+    go ('%' : rest) vs =
+      case rest of
+        ('%' : r) -> '%' : go r vs
+        _ ->
+          let (flags, r1) = span (`elem` "-0") rest
+              (widthDg, r2) = span isDigit r1
+              (mprec, r3) = case r2 of
+                              ('.' : r) -> let (p, rr) = span isDigit r in (Just (max 0 (read p :: Int)), rr)
+                              _ -> (Nothing, r2)
+          in case r3 of
+               (spec : r4) ->
+                 let (v, vs') = case vs of
+                                  (x : xs) -> (x, xs)
+                                  [] -> (VStr "", [])
+                 in formatOne (flags, readW widthDg, mprec, spec) v ++ go r4 vs'
+               [] -> "%"
+    go (c : rest) vs = c : go rest vs
+    readW w = if null w then Nothing else Just (read w :: Int)
+    formatOne (flags, mw, mprec, spec) v =
+      let left = '-' `elem` flags
+          zero = '0' `elem` flags
+          w = fromMaybeD 0 mw
+          prec = case mprec of
+                   Just p -> p
+                   Nothing -> 6
+          body = case spec of
+                   'd' -> show (toInt v)
+                   'i' -> show (toInt v)
+                   'u' -> show (toInt v)
+                   's' -> displayVal v
+                   'f' -> showFFloat (Just prec) (toDouble v) ""
+                   'F' -> showFFloat (Just prec) (toDouble v) ""
+                   'e' -> showEFloat (Just prec) (toDouble v) ""
+                   'E' -> map toUpper (showEFloat (Just prec) (toDouble v) "")
+                   'g' -> showGDouble (toDouble v)
+                   'G' -> map toUpper (showGDouble (toDouble v))
+                   'x' -> showHex (toInt v) ""
+                   'X' -> map toUpper (showHex (toInt v) "")
+                   'o' -> showOct (toInt v) ""
+                   'c' -> [chr (fromIntegral (toInt v))]
+                   other -> ['%', other]
+      in padTo left zero w body
+    padTo left zero w body
+      | length body >= w = body
+      | left = body ++ replicate (w - length body) ' '
+      | zero && not (null body) && (head body == '-' || head body == '+') =
+          head body : replicate (w - length body) '0' ++ tail body
+      | zero = replicate (w - length body) '0' ++ body
+      | otherwise = replicate (w - length body) ' ' ++ body
+    toInt v = case v of
+      VInt n -> n
+      VFloat d -> round d
+      VBool b -> if b then 1 else 0
+      _ -> 0
+    toDouble v = case v of
+      VInt n -> fromIntegral n
+      VFloat d -> d
+      _ -> 0
+    showGDouble d
+      | d == 0 = "0.0"
+      | abs d >= 0.0001 && abs d < 1e7 = showFFloat Nothing d ""
+      | otherwise = showEFloat Nothing d ""
+
+fromMaybeD :: Int -> Maybe Int -> Int
+fromMaybeD d m = case m of
+  Just x -> x
+  Nothing -> d
+
+intOfBase :: String -> Int64 -> IO Value
+intOfBase str base
+  | base < 2 || base > 36 = throwVM "int_of_base expects a base between 2 and 36"
+  | otherwise = do
+      let (sign, rest) = case str of
+                           ('-' : r) -> (-1, r)
+                           ('+' : r) -> (1, r)
+                           _ -> (1, str)
+          ds = map digitVal rest
+          digitVal c
+            | isDigit c = digitToInt c
+            | isHexDigit c = 10 + (ord (toUpper c) - ord 'A')
+            | otherwise = -1
+          valid = all (\ d -> d >= 0 && d < fromIntegral base) ds
+      if not valid || null ds
+        then throwVM ("int_of_base: invalid digits for base " ++ show base)
+        else return (VInt (sign * foldl (\ acc d -> acc * base + fromIntegral d) 0 ds))
+
+toSBase :: Int64 -> Int64 -> IO Value
+toSBase n base
+  | base < 2 || base > 36 = throwVM "to_s_base expects a base between 2 and 36"
+  | otherwise = return (VStr (baseDigits n base))
+  where
+    digitChars = "0123456789abcdefghijklmnopqrstuvwxyz"
+    baseDigits v b
+      | v == 0 = "0"
+      | v < 0 = '-' : baseDigitsPos (negate v) b
+      | otherwise = baseDigitsPos v b
+    baseDigitsPos v b =
+      let digit = digitChars !! fromIntegral (v `mod` b)
+          rest = v `div` b
+      in if rest == 0 then [digit] else baseDigitsPos rest b ++ [digit]
+
 opConcat :: Value -> Value -> IO Value
 opConcat (VInt a) (VInt b) = return (VInt (a `shiftL` fromIntegral (max 0 (min 62 b))))
 opConcat (VStr a) (VStr b) = return (VStr (a ++ b))
@@ -401,6 +554,7 @@ builtinNames =
   , "io_open", "io_read", "io_write", "io_close", "io_eof", "io_seek", "io_flush"
   , "ffi_lib", "ffi_sym", "ffi_call", "ffi_close"
   , "mem_stats", "set_alloc_hook"
+  , "&", "^", ">>", "bnot", "items", "slice", "sprintf", "int_of_base", "to_s_base"
   ]
 
 builtinIdOf :: String -> Maybe Int
@@ -1932,6 +2086,33 @@ callBuiltin st bid args
                      (code, out, _err) <- readProcessWithExitCode "sh" ["-c", cmd] ""
                      return (VStr out)
                    _ -> throwVM "capture expects a command string"
+    "&" -> case args of
+             [a, b] -> opBitAnd a b
+             _ -> throwVM "wrong number of arguments for &"
+    "^" -> case args of
+             [a, b] -> opBitXor a b
+             _ -> throwVM "wrong number of arguments for ^"
+    ">>" -> case args of
+             [a, b] -> opShiftR a b
+             _ -> throwVM "wrong number of arguments for >>"
+    "bnot" -> case args of
+             [a] -> opBnot a
+             _ -> throwVM "bnot expects one argument"
+    "items" -> case args of
+             [v] -> return (iterateAll v)
+             _ -> throwVM "iterate expects one argument"
+    "slice" -> case args of
+             [coll, lo, hi] -> sliceValue coll lo hi
+             _ -> throwVM "slice expects (collection, lo, hi)"
+    "sprintf" -> case args of
+             (VStr fmt : rest) -> return (VStr (sprintfRun fmt rest))
+             _ -> throwVM "sprintf expects a format string"
+    "int_of_base" -> case args of
+             [VStr str, VInt base] -> intOfBase str base
+             _ -> throwVM "int_of_base expects (string, base)"
+    "to_s_base" -> case args of
+             [VInt n, VInt base] -> toSBase n base
+             _ -> throwVM "to_s_base expects (number, base)"
     "+" -> case args of [a, b] -> opAdd a b; _ -> throwVM "wrong number of arguments for +"
     "-" -> builtinSub args
     "*" -> case args of [a, b] -> opMul a b; _ -> throwVM "wrong number of arguments for *"

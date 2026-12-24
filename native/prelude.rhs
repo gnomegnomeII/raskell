@@ -54,3 +54,10 @@ factorial n = if n <= 1 then 1 else n * factorial (n - 1)
 isPrime n = n > 1 && all { |d| n % d != 0 } (2..n - 1)
 primes n = [x | x <- 2..n, isPrime x]
 clampTo lo hi x = if x < lo then lo else if x > hi then hi else x
+roundTo n x = to_f (round (x * 10 ** to_f n)) / 10 ** to_f n
+minOf xs = min_list xs
+maxOf xs = max_list xs
+sortDesc xs = reverse (sort xs)
+padLeft n s = if length s < n then spaces (n - length s) ++ s else s
+padRight n s = if length s < n then s ++ spaces (n - length s) else s
+spaces n = join (repeat n " ")

@@ -120,6 +120,18 @@ static Pattern *parse_pattern(void);
 Node *seq_node(Node **items, int n);
 static Node *transform_self(Node *e);
 
+static int rs_no_in_flag = 0;
+static int rs_let_depth = 0;
+
+static int in_suppressed(void) {
+  return rs_no_in_flag > 0 && rs_no_in_flag >= rs_let_depth;
+}
+
+static void push_no_in(void) { rs_no_in_flag++; }
+static void pop_no_in(void) { rs_no_in_flag--; }
+static void push_let(void) { rs_let_depth++; }
+static void pop_let(void) { rs_let_depth--; }
+
 static Token *peek(void) {
   if (cur_pos >= cur_tokens->len) return &cur_tokens->items[cur_tokens->len - 1];
   return &cur_tokens->items[cur_pos];
@@ -1170,6 +1182,66 @@ static Node *parse_statement(void) {
   }
   if (at_ident("var")) return parse_decl_statement(0);
   if (at_ident("mut")) return parse_decl_statement(1);
+  if (at_punct('[')) {
+    int saved = cur_pos;
+    char *names[64];
+    int nnames = 0;
+    int is_dest = 0;
+    next_tok();
+    skip_seps();
+    for (;;) {
+      Token *t = peek();
+      if (t->kind != TK_IDENT) break;
+      names[nnames++] = pstrdup(t->text);
+      next_tok();
+      skip_seps();
+      if (eat_punct(',')) { skip_seps(); continue; }
+      break;
+    }
+    if (nnames > 0 && nnames < 64 && at_punct(']')) {
+      next_tok();
+      skip_seps();
+      if (at_op("=")) {
+        next_tok();
+        skip_seps();
+        is_dest = 1;
+        {
+          Node *rhs = parse_expr();
+          Node *let_node = node_new(EX_LET);
+          Bind *b = pmalloc(sizeof(Bind));
+          Clause *cl = pmalloc(sizeof(Clause));
+          Node **seq = pmalloc(sizeof(Node *) * (size_t)(nnames + 1));
+          Node *tmpv = node_text(EX_VAR, "_dst");
+          int i;
+          memset(b, 0, sizeof(Bind));
+          b->name = pstrdup("_dst");
+          b->clauses = pmalloc(sizeof(Clause *));
+          memset(cl, 0, sizeof(Clause));
+          b->clauses[0] = cl;
+          b->nclauses = 1;
+          cl->body = rhs;
+          for (i = 0; i < nnames; i++) {
+            Node *assign = node_new(EX_ASSIGN);
+            Node *index = node_new(EX_INDEX);
+            Node *num = node_new(EX_INT);
+            num->ival = i;
+            assign->text = names[i];
+            add_kid(index, tmpv);
+            add_kid(index, num);
+            add_kid(assign, index);
+            seq[i] = assign;
+          }
+          seq[nnames] = tmpv;
+          let_node->binds = pmalloc(sizeof(Bind *));
+          let_node->binds[0] = b;
+          let_node->nbinds = 1;
+          add_kid(let_node, seq_node(seq, nnames + 1));
+          return let_node;
+        }
+      }
+    }
+    if (!is_dest) cur_pos = saved;
+  }
   int saved = cur_pos;
   Token *start = peek();
   Node *target = NULL;
@@ -1232,15 +1304,21 @@ static Bind **parse_let_binds(int *nbinds_out, Pattern ***pat_pats, Node ***pat_
       }
     }
     if (named) {
-      Bind *b = parse_named_bind(t->col);
-      binds = prealloc(binds, sizeof(Bind *) * (n + 1));
-      binds[n++] = b;
+      push_no_in();
+      {
+        Bind *b = parse_named_bind(t->col);
+        pop_no_in();
+        binds = prealloc(binds, sizeof(Bind *) * (n + 1));
+        binds[n++] = b;
+      }
     } else {
       cur_pos = saved;
       Pattern *pat = parse_pattern();
       if (!eat_op("=")) parser_fail("expected '=' in let pattern binding");
       skip_seps();
+      push_no_in();
       Node *e = parse_expr();
+      pop_no_in();
       ppats = prealloc(ppats, sizeof(Pattern *) * (np + 1));
       pexprs = prealloc(pexprs, sizeof(Node *) * (np + 1));
       ppats[np] = pat;
@@ -1266,8 +1344,18 @@ static Node *wrap_pattern_bind(Pattern *pat, Node *value, Node *acc) {
   return n;
 }
 
+static Node *parse_let_expr_inner(void);
+
 static Node *parse_let_expr(void) {
+  Node *result;
   expect_ident("let");
+  push_let();
+  result = parse_let_expr_inner();
+  pop_let();
+  return result;
+}
+
+static Node *parse_let_expr_inner(void) {
   int nbinds = 0, npat = 0;
   Pattern **ppats = NULL;
   Node **pexprs = NULL;
@@ -1499,10 +1587,14 @@ static Node *parse_expr_mode(int cmd) {
     if (!ok) parser_fail("expected 'in' or '<-' in for");
     skip_seps();
     Node *n = node_new(EX_FOR);
+    Node *items_call = node_new(EX_CALL);
+    Node *items_callee = node_text(EX_VAR, "items");
+    add_kid(items_call, items_callee);
+    add_kid(items_call, parse_expr());
     n->pats = pmalloc(sizeof(Pattern *));
     n->pats[0] = pat;
     n->npats = 1;
-    add_kid(n, parse_expr());
+    add_kid(n, items_call);
     add_kid(n, parse_loop_body());
     return n;
   }
@@ -1556,6 +1648,7 @@ static Node *parse_cmp(int cmd);
 static Node *parse_range(int cmd);
 static Node *parse_cons(int cmd);
 static Node *parse_concat(int cmd);
+static Node *parse_bitand(int cmd);
 static Node *parse_add(int cmd);
 static Node *parse_mul(int cmd);
 static Node *parse_unary(int cmd);
@@ -1669,6 +1762,34 @@ static Node *parse_cmp(int cmd) {
       l = n;
       continue;
     }
+    if (t->kind == TK_IDENT && strcmp(t->text, "in") == 0 && !in_suppressed()) {
+      Node *m;
+      next_tok();
+      skip_seps();
+      m = node_new(EX_METHOD);
+      m->text = pstrdup("include?");
+      add_kid(m, parse_range(cmd));
+      add_kid(m, l);
+      l = m;
+      continue;
+    }
+    if (t->kind == TK_IDENT && strcmp(t->text, "not") == 0 && !in_suppressed()) {
+      Token *after = (cur_pos + 1 < cur_tokens->len) ? &cur_tokens->items[cur_pos + 1] : peek();
+      if (after->kind == TK_IDENT && strcmp(after->text, "in") == 0) {
+        Node *m;
+        Node *notn;
+        next_tok();
+        next_tok();
+        skip_seps();
+        m = node_new(EX_METHOD);
+        m->text = pstrdup("include?");
+        add_kid(m, parse_range(cmd));
+        add_kid(m, l);
+        notn = node1(EX_NOT, m);
+        l = notn;
+        continue;
+      }
+    }
     break;
   }
   return l;
@@ -1709,12 +1830,32 @@ static Node *parse_cons(int cmd) {
   return l;
 }
 
-static Node *parse_concat(int cmd) {
+static Node *parse_bitand(int cmd) {
   Node *l = parse_add(cmd);
+  for (;;) {
+    Token *t = peek();
+    if (t->kind == TK_OP && (strcmp(t->text, "&") == 0 || strcmp(t->text, "^") == 0 || strcmp(t->text, ">>") == 0)) {
+      char *op = pstrdup(t->text);
+      next_tok();
+      skip_seps();
+      Node *r = parse_add(cmd);
+      Node *n = node_new(EX_INFIX);
+      n->text = op;
+      add_kid(n, l); add_kid(n, r);
+      l = n;
+      continue;
+    }
+    break;
+  }
+  return l;
+}
+
+static Node *parse_concat(int cmd) {
+  Node *l = parse_bitand(cmd);
   for (;;) {
     if (eat_op("++") || eat_op("<<")) {
       skip_seps();
-      Node *r = parse_add(cmd);
+      Node *r = parse_bitand(cmd);
       Node *n = node_new(EX_INFIX);
       n->text = pstrdup("++");
       add_kid(n, l); add_kid(n, r);
@@ -1776,6 +1917,13 @@ static Node *parse_unary(int cmd) {
     return n;
   }
   if (eat_op("+")) return parse_unary(cmd);
+  if (eat_op("~")) {
+    Node *call = node_new(EX_CALL);
+    Node *callee = node_text(EX_VAR, "bnot");
+    add_kid(call, callee);
+    add_kid(call, parse_unary(cmd));
+    return call;
+  }
   return parse_pow_expr(cmd);
 }
 
@@ -1881,12 +2029,51 @@ static Node *postfix_loop(Node *node) {
     if (t->kind == TK_PUNCT && t->text[0] == '[' && !t->space_before) {
       next_tok();
       skip_seps();
-      Node *idx = parse_expr();
-      skip_seps();
-      expect_punct(']');
-      Node *n = node_new(EX_INDEX);
-      add_kid(n, node); add_kid(n, idx);
-      node = n;
+      {
+        Node *idx = NULL;
+        Node *lo = NULL;
+        Node *hi = NULL;
+        int is_slice = 0;
+        skip_seps();
+        if (at_op("..")) {
+          next_tok();
+          skip_seps();
+          lo = node_new(EX_INT);
+          lo->ival = 0;
+          if (!at_punct(']')) hi = parse_expr();
+          else { hi = node_new(EX_INT); hi->ival = -1; }
+          is_slice = 1;
+        } else {
+          lo = parse_concat(0);
+          skip_seps();
+          if (at_op("..")) {
+            next_tok();
+            skip_seps();
+            if (at_punct(']')) { hi = node_new(EX_INT); hi->ival = -1; }
+            else hi = parse_expr();
+            is_slice = 1;
+          } else {
+            idx = lo;
+          }
+        }
+        skip_seps();
+        expect_punct(']');
+        if (is_slice) {
+          Node *call = node_new(EX_CALL);
+          Node *callee = node_text(EX_VAR, "slice");
+          if (!lo) { lo = node_new(EX_INT); lo->ival = 0; }
+          if (!hi) { hi = node_new(EX_INT); hi->ival = -1; }
+          add_kid(call, callee);
+          add_kid(call, node);
+          add_kid(call, lo);
+          add_kid(call, hi);
+          node = call;
+        } else {
+          Node *n = node_new(EX_INDEX);
+          add_kid(n, node); add_kid(n, idx);
+          node = n;
+        }
+      }
       continue;
     }
     if (t->kind == TK_PUNCT && t->text[0] == '(' && !t->space_before) {
@@ -2073,8 +2260,14 @@ static Gen **parse_comp_gens(int *count) {
       int save2 = cur_pos;
       Pattern *pat = parse_pattern();
       if (eat_op("<-")) {
+        Node *items_call;
+        Node *items_callee;
         skip_seps();
-        g = gen_new(0, pat, parse_expr());
+        items_call = node_new(EX_CALL);
+        items_callee = node_text(EX_VAR, "items");
+        add_kid(items_call, items_callee);
+        add_kid(items_call, parse_expr());
+        g = gen_new(0, pat, items_call);
       } else {
         cur_pos = save2;
         (void)saved;
