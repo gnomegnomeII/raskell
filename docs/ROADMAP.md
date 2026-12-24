@@ -1,48 +1,52 @@
 # Roadmap
 
-What I'd do next, roughly in priority order. Each item says why it matters.
+Where the language stands and what I'd do next.
 
-## Language
+## Done
 
-1. **Real source spans.** Thread line/column through AST and HIR so every
-   error (parse, type, effect) points at the exact expression. This is the
-   single biggest UX win and unlocks good LSP diagnostics, hover and rename.
-2. **Higher-rank inference and generalization.** Right now the checker
-   unifies eagerly and treats unknown types as `Any`. Generalizing let-bound
-   definitions (HM-style) would catch real mistakes without annotations.
-3. **Effect handlers.** The effect rows exist in the HIR and checker, but the
-   runtime has no handler stack yet. Implementing `handle`/`perform` would
-   make the effect system real instead of static-only.
-4. **`break` / `next` in loops**, default arguments, and tuple patterns in
-   more positions.
-5. **Exhaustiveness checking** for case expressions and function clauses,
-   with warnings that name the missing patterns.
+- The full surface language: functions, pattern matching, guards, `where`,
+  classes with inheritance, `super`, `attr`, defined setters, blocks,
+  list/dict comprehensions, pipelines, ranges, string interpolation
+  (nested), try/catch, `mut`/`:=`, refs, `lazy`/`force`, `break`/`next`,
+  postfix modifiers, backtick operators.
+- Bytecode compiler, optimizer, verifier, stack VM, JIT for hot integer
+  functions, register lowering with live-interval allocation.
+- Assembler and linker for the VM's own `.ro`/`.exe` formats.
+- Standard prelude (~55 functions) and stdlib packages: json, strutil,
+  list, math, matrix, stats, ai, quantum.
+- Concurrency (`spawn`/`await`), channels, marshalling, distributed eval
+  node, SQLite, HTTP/HTTPS over OpenSSL, SHA-256/Base64.
+- LSP with diagnostics, hover, completion, go-to-definition, rename,
+  formatting; editor configs for Vim, Neovim/LazyVim, Helix, VSCode.
+- A native compiler in C (`native/`) that emits C with an embedded runtime
+  and cross-targets Linux/macOS/Windows. Both implementations pass the same
+  golden suite (31 cases) with identical output.
+- Lint warnings for non-exhaustive matches, shadowing, unused parameters.
 
-## Performance
+## Next
 
-1. **Array-backed operand stack** in the VM (replaces the list stack), then
-   unboxed values or tagged pointers.
-2. **Extend the JIT past leaf int functions**: calls, closures, floats,
-   branches on truthiness. Right now `fib` can't be JITed because of the
-   self-call.
-3. **Superinstruction fusion** further along the hot paths (already started:
-   `load_local; load_local; cmp/add`).
-4. **Memoized free-variable analysis** so deeply nested lambdas stay linear.
+1. **Source spans.** Thread line/column through AST and HIR so type and
+   runtime errors point at the exact expression. Biggest remaining UX win.
+2. **Real HM inference.** The checker is gradual; generalizing let-bound
+   definitions would catch more mistakes without annotations.
+3. **Effect handlers.** Effect rows exist in HIR and the checker, but there
+   is no runtime handler stack. `handle`/`perform` would make the effect
+   system real instead of static-only.
+4. **Windows/macOS validation on real hardware.** The C compiler's
+   cross-output links through MinGW/Xcode toolchains; end-to-end runs on
+   those platforms are still unverified.
+5. **JIT beyond leaf functions.** Calls, closures, floats and branches in
+   JITed code; today only self-recursive integer functions qualify.
+6. **Array-backed VM operand stack.** Benchmarked ~6% faster in isolation;
+   worth doing alongside unboxed values rather than alone.
+7. **Package registry + lockfile** on top of the `.rhspkg` format.
+8. **Property tests:** VM vs JIT agreement on random programs, parser
+   round-trip through the formatter, fuzzing for the parser and assembler.
 
-## Toolchain
+## Known quirks
 
-1. **Incremental compilation** keyed by content hashes (Salsa-style queries),
-   caching AST, HIR and type checking per definition.
-2. **Package registry + lockfile** on top of the `.rhspkg` format.
-3. **LSP**: completion and hover exist; next are go-to-definition, rename,
-   formatting and code actions.
-4. **Native codegen without GHC** (direct LLVM or a custom assembler path).
-   The assembler and linker already exist for the VM.
-5. **Cross compilation** and C ABI shared-library output.
-
-## Tests
-
-- Golden tests for every language feature (currently 11 cases).
-- Property tests: VM vs JIT must agree on random programs; parser
-  roundtrip through the formatter.
-- Fuzz the parser and assembler with random input.
+- At the top level, a `mut`/`var` declaration isn't visible to later
+  top-level statements until it is assigned again; inside functions it
+  behaves as expected.
+- `remote_eval` has an intermittent hang/overread in the distributed path.
+- `io_uring` support is detected but disabled on platforms that block it.

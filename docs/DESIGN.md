@@ -83,7 +83,8 @@ Each stage is a separate Haskell module, so it can be tested in isolation:
 
 ## Known limits
 
-The type checker is gradual, not a full HM system with generalization; C and
-ASM backends are early; source spans exist in parser errors but not yet in
-type errors; `join` on thread handles is called `await` because `join` already
-means list joining.
+The type checker is gradual, not a full HM system with generalization; the
+x86-64 ASM backend is a sketch while the C path (`raskellcc`) is the
+supported native route; source spans exist in parser errors but not yet in
+type errors; `join` on thread handles is called `await` because `join`
+already means list joining.

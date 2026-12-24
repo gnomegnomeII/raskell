@@ -13,13 +13,14 @@ sd xs = sqrt (variance xs)
 quantile p xs =
   sorted = sort xs
   n = length sorted
-  if n == 0 then 0
-  else
-    idx = p * (n - 1)
-    lo = floor idx
-    hi = ceil idx
-    frac = idx - lo
-    sorted[lo] * (1 - frac) + sorted[hi] * frac
+  if n == 0 then 0 else quantileFrom sorted n p
+
+quantileFrom sorted n p =
+  let idx = p * (n - 1)
+      lo = floor idx
+      hi = ceil idx
+      frac = idx - lo
+  in sorted[lo] * (1 - frac) + sorted[hi] * frac
 
 medianOf xs = quantile 0.5 xs
 
@@ -78,4 +79,6 @@ summarize xs = {
 tableOf xs =
   dict_from [[x, count xs x] | x <- uniq xs]
 
-mode xs = head (max_by { |kv| kv[1] } (tableOf xs).to_a())[0]
+mode xs =
+  pairs = (tableOf xs).to_a()
+  (max_by { |kv| kv[1] } pairs)[0]

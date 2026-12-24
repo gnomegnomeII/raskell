@@ -300,30 +300,58 @@ static const char *rs_type_name(RsValue v) {
 
 static void format_double(RsBuf *b, double d) {
   char tmp[64];
+  char digits[32];
+  int exp10 = 0;
   int prec;
+  int di = 0;
+  int neg = 0;
+  const char *q;
   if (isnan(d)) { buf_puts(b, "NaN"); return; }
   if (isinf(d)) { buf_puts(b, d > 0 ? "Infinity" : "-Infinity"); return; }
   tmp[0] = '\0';
   for (prec = 1; prec <= 17; prec++) {
     char candidate[64];
-    snprintf(candidate, sizeof(candidate), "%.*g", prec, d);
+    snprintf(candidate, sizeof(candidate), "%.*e", prec - 1, d);
     strcpy(tmp, candidate);
     if (strtod(candidate, NULL) == d) break;
   }
-  if (strchr(tmp, 'e') || strchr(tmp, 'E')) {
-    if (fabs(d) >= 0.0001 && fabs(d) < 1e16) {
-      char fixed[128];
-      snprintf(fixed, sizeof(fixed), "%.15f", d);
-      {
-        size_t fl = strlen(fixed);
-        while (fl > 0 && fixed[fl - 1] == '0') fixed[--fl] = '\0';
-        if (fl > 0 && fixed[fl - 1] == '.') fixed[--fl] = '\0';
-      }
-      strcpy(tmp, fixed);
-    }
+  q = tmp;
+  if (*q == '-') { neg = 1; q++; }
+  while (*q && *q != 'e' && *q != 'E') {
+    if (*q != '.') digits[di++] = *q;
+    q++;
   }
-  buf_puts(b, tmp);
-  if (!strchr(tmp, '.') && !strstr(tmp, "e") && !strstr(tmp, "E")) buf_puts(b, ".0");
+  digits[di] = '\0';
+  if (*q == 'e' || *q == 'E') exp10 = atoi(q + 1);
+  while (di > 1 && digits[di - 1] == '0') digits[--di] = '\0';
+  if (neg) buf_putc(b, '-');
+  if (d != 0.0 && (exp10 < -1 || exp10 >= 7)) {
+    buf_putc(b, digits[0]);
+    buf_putc(b, '.');
+    if (di > 1) buf_puts(b, digits + 1);
+    else buf_putc(b, '0');
+    buf_putc(b, 'e');
+    {
+      char eb[16];
+      snprintf(eb, sizeof(eb), "%d", exp10);
+      buf_puts(b, eb);
+    }
+    return;
+  }
+  if (exp10 >= 0) {
+    int i;
+    for (i = 0; i <= exp10; i++) buf_putc(b, i < di ? digits[i] : '0');
+    buf_putc(b, '.');
+    if (di > exp10 + 1) buf_puts(b, digits + exp10 + 1);
+    else buf_putc(b, '0');
+    return;
+  }
+  buf_puts(b, "0.");
+  {
+    int i;
+    for (i = 0; i < -exp10 - 1; i++) buf_putc(b, '0');
+  }
+  buf_puts(b, digits);
 }
 
 static void append_display(RsBuf *b, RsValue v, int inspect);
@@ -666,7 +694,7 @@ static int64_t rs_to_int64(RsValue v) {
   if (v.tag == RS_INT) return v.i;
   if (v.tag == RS_FLOAT) {
     if (isnan(v.f) || isinf(v.f)) rs_throw("cannot convert NaN or Infinity to Int");
-    return (int64_t)llround(v.f);
+    return (int64_t)nearbyint(v.f);
   }
   if (v.tag == RS_BOOL) return v.b ? 1 : 0;
   if (v.tag == RS_STR || v.tag == RS_SYM) {
@@ -2911,24 +2939,108 @@ static RsValue rs_call_with_recv(RsValue fn, RsValue recv, int nargs, RsValue *a
   return rs_call(fn, nargs + 1, all);
 }
 
+static int rs_value_str_eq(RsValue v, const char *s) {
+  size_t len;
+  v = rs_deref(v);
+  if (v.tag != RS_STR && v.tag != RS_SYM) return 0;
+  len = strlen(s);
+  return v.slen == len && memcmp(v.s, s, len) == 0;
+}
+
+static int rs_find_super_parent(RsDict *klass, const char *dname, size_t dlen, RsValue *out) {
+  RsValue nm;
+  RsValue parent;
+  if (rs_dict_get(klass, rs_sym("__name"), &nm) || rs_dict_get(klass, rs_str("__name"), &nm)) {
+    RsValue nv = rs_deref(nm);
+    if ((nv.tag == RS_STR || nv.tag == RS_SYM) && nv.slen == dlen && memcmp(nv.s, dname, dlen) == 0) {
+      if (rs_dict_get(klass, rs_sym("__parent"), &parent) || rs_dict_get(klass, rs_str("__parent"), &parent)) {
+        *out = rs_deref(parent);
+        return 1;
+      }
+      return 0;
+    }
+  }
+  if (rs_dict_get(klass, rs_sym("__parent"), &parent) || rs_dict_get(klass, rs_str("__parent"), &parent)) {
+    RsValue pv = rs_deref(parent);
+    if (pv.tag == RS_DICT) return rs_find_super_parent(pv.dict, dname, dlen, out);
+    if (pv.tag == RS_OBJECT) return rs_find_super_parent(pv.obj->klass.dict, dname, dlen, out);
+  }
+  return 0;
+}
+
+static int rs_super_parts(const char *name, const char **dname, size_t *dlen, const char **real) {
+  const char *rest = name + 8;
+  const char *dot = strchr(rest, '.');
+  if (!dot) { *dname = rest; *dlen = 0; *real = rest; return 0; }
+  *dname = rest;
+  *dlen = (size_t)(dot - rest);
+  *real = dot + 1;
+  return 1;
+}
+
 static RsValue rs_method(RsValue recv, const char *name, int nargs, RsValue *args) {
   size_t name_len = strlen(name);
   recv = rs_deref(recv);
   if (recv.tag == RS_OBJECT) {
-    if (name_len > 1 && name[name_len - 1] == '=' && nargs == 1) {
-      RsValue key = rs_strn(name, name_len - 1);
+    if (name_len >= 8 && strncmp(name, "__field_", 8) == 0) {
+      RsValue field;
+      const char *fld = name + 8;
+      if (rs_dict_get(recv.obj->fields, rs_sym(fld), &field)) return field;
+      if (rs_dict_get(recv.obj->fields, rs_str(fld), &field)) return field;
+      return rs_nil();
+    }
+    if (name_len >= 11 && strncmp(name, "__setfield_", 11) == 0) {
+      RsValue key;
+      if (nargs != 1) rs_throw("field assignment expects one value");
+      key = rs_strn(name + 11, name_len - 11);
       rs_dict_set(recv.obj->fields, key, args[0]);
       return args[0];
     }
-    {
-      RsValue field;
-      if (rs_dict_get(recv.obj->fields, rs_sym(name), &field)) return field;
-      if (rs_dict_get(recv.obj->fields, rs_str(name), &field)) return field;
+    if (name_len >= 8 && strncmp(name, "__super_", 8) == 0) {
+      RsValue parent;
+      RsValue method_fn;
+      const char *dname;
+      const char *real;
+      size_t dlen;
+      int has_def = rs_super_parts(name, &dname, &dlen, &real);
+      if (has_def) {
+        if (!rs_find_super_parent(recv.obj->klass.dict, dname, dlen, &parent))
+          rs_throw("no superclass method");
+      } else {
+        if (!rs_dict_get(recv.obj->klass.dict, rs_sym("__parent"), &parent) &&
+            !rs_dict_get(recv.obj->klass.dict, rs_str("__parent"), &parent))
+          rs_throw("no superclass method");
+        parent = rs_deref(parent);
+      }
+      if (parent.tag == RS_DICT && rs_class_lookup(parent.dict, real, &method_fn))
+        return rs_call_with_recv(method_fn, recv, nargs, args);
+      if (parent.tag == RS_OBJECT && rs_class_lookup(parent.obj->klass.dict, real, &method_fn))
+        return rs_call_with_recv(method_fn, recv, nargs, args);
+      rs_throw("no superclass method");
+    }
+    if (name_len > 1 && name[name_len - 1] == '=' && nargs == 1) {
+      RsValue method_fn;
+      if (rs_class_lookup(recv.obj->klass.dict, name, &method_fn))
+        return rs_call_with_recv(method_fn, recv, nargs, args);
+      {
+        RsValue key = rs_strn(name, name_len - 1);
+        rs_dict_set(recv.obj->fields, key, args[0]);
+        return args[0];
+      }
     }
     {
       RsValue method_fn;
       if (rs_class_lookup(recv.obj->klass.dict, name, &method_fn))
         return rs_call_with_recv(method_fn, recv, nargs, args);
+    }
+    {
+      RsValue field;
+      if (rs_dict_get(recv.obj->fields, rs_sym(name), &field) ||
+          rs_dict_get(recv.obj->fields, rs_str(name), &field)) {
+        RsValue fv = rs_deref(field);
+        if (nargs > 0 && fv.tag == RS_FUNC) return rs_call(fv, nargs, args);
+        return field;
+      }
     }
     rs_throw("undefined method");
   }
@@ -2945,6 +3057,28 @@ static RsValue rs_method(RsValue recv, const char *name, int nargs, RsValue *arg
       if (rs_class_lookup(recv.dict, "init", &init_fn))
         (void)rs_call_with_recv(init_fn, instance, nargs, args);
       return instance;
+    }
+    if (name_len >= 8 && strncmp(name, "__super_", 8) == 0) {
+      RsValue parent;
+      RsValue method_fn;
+      const char *dname;
+      const char *real;
+      size_t dlen;
+      int has_def = rs_super_parts(name, &dname, &dlen, &real);
+      if (has_def) {
+        if (!rs_find_super_parent(recv.dict, dname, dlen, &parent))
+          rs_throw("no superclass method");
+      } else {
+        if (!rs_dict_get(recv.dict, rs_sym("__parent"), &parent) &&
+            !rs_dict_get(recv.dict, rs_str("__parent"), &parent))
+          rs_throw("no superclass method");
+        parent = rs_deref(parent);
+      }
+      if (parent.tag == RS_DICT && rs_class_lookup(parent.dict, real, &method_fn))
+        return rs_call_with_recv(method_fn, recv, nargs, args);
+      if (parent.tag == RS_OBJECT && rs_class_lookup(parent.obj->klass.dict, real, &method_fn))
+        return rs_call_with_recv(method_fn, recv, nargs, args);
+      rs_throw("no superclass method");
     }
     if (strcmp(name, "class_name") == 0) return rs_str(rs_class_name(recv));
     {

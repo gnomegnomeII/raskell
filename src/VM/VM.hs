@@ -583,6 +583,12 @@ execFrame st code locals caps = loop code locals caps 0 []
                 VBuiltin bid -> do
                   r <- callBuiltin st bid args
                   return r
+                VPartial _ _ -> do
+                  r <- callValue st callee args
+                  return r
+                VDict xs | isClassDict xs -> do
+                  r <- callMethod st callee "new" args
+                  return r
                 VCell ref -> do
                   v <- readIORef ref
                   case v of
@@ -1750,26 +1756,81 @@ classDispatch st cls name args
 
 objectDispatch :: VMState -> IORef [(String, Value)] -> Value -> String -> [Value] -> IO Value
 objectDispatch st fieldsRef cls name args
-  | not (null name) && last name == '=' && length name > 1 = do
-      let fld = init name
+  | "__field_" `isPrefixOf` name = do
       fields <- readIORef fieldsRef
+      return (maybe VNil id (lookup (drop 8 name) fields))
+  | "__setfield_" `isPrefixOf` name = do
+      let fld = drop 11 name
       case args of
         [v] -> do
+          fields <- readIORef fieldsRef
           let fields' = if any (\(k, _) -> k == fld) fields
                          then map (\(k, old) -> if k == fld then (k, v) else (k, old)) fields
                          else fields ++ [(fld, v)]
           writeIORef fieldsRef fields'
           return v
         _ -> throwVM "field assignment expects one value"
-  | otherwise = do
-      fields <- readIORef fieldsRef
-      case lookup name fields of
-        Just v -> return v
-        Nothing -> do
-          mm <- classLookup name (dictPairs cls)
+  | "__super_" `isPrefixOf` name = do
+      let (dname, real) = case break (== '.') (drop 8 name) of
+                            (d, '.' : r) -> (d, r)
+                            (d, _) -> ("", d)
+      case findSuperParent cls dname of
+        Nothing -> throwVM ("no superclass method `" ++ real ++ "'")
+        Just parentCls -> do
+          mm <- classLookup real (dictPairs parentCls)
           case mm of
             Just f -> callValue st f (VObject fieldsRef cls : args)
+            Nothing -> throwVM ("no superclass method `" ++ real ++ "'")
+  | not (null name) && last name == '=' && length name > 1 = do
+      mm <- classLookup name (dictPairs cls)
+      case mm of
+        Just f -> callValue st f (VObject fieldsRef cls : args)
+        Nothing -> do
+          let fld = init name
+          fields <- readIORef fieldsRef
+          case args of
+            [v] -> do
+              let fields' = if any (\(k, _) -> k == fld) fields
+                             then map (\(k, old) -> if k == fld then (k, v) else (k, old)) fields
+                             else fields ++ [(fld, v)]
+              writeIORef fieldsRef fields'
+              return v
+            _ -> throwVM "field assignment expects one value"
+  | otherwise = do
+      mm <- classLookup name (dictPairs cls)
+      case mm of
+        Just f -> callValue st f (VObject fieldsRef cls : args)
+        Nothing -> do
+          fields <- readIORef fieldsRef
+          case lookup name fields of
+            Just v
+              | not (null args) && isCallableVal v -> callValue st v args
+              | otherwise -> return v
             Nothing -> throwVM ("undefined method `" ++ name ++ "' for " ++ "<" ++ classDisplayName cls ++ " object>")
+
+findSuperParent :: Value -> String -> Maybe Value
+findSuperParent cls dname
+  | null dname = parentClassOf cls
+  | otherwise =
+      let nm = case dictLookup (VSym "__name") (dictPairs cls) of
+                 Just (VStr n) -> Just n
+                 Just (VSym n) -> Just n
+                 _ -> case dictLookup (VStr "__name") (dictPairs cls) of
+                        Just (VStr n) -> Just n
+                        _ -> Nothing
+      in if nm == Just dname
+           then parentClassOf cls
+           else case parentClassOf cls of
+                  Just pv -> findSuperParent pv dname
+                  Nothing -> Nothing
+
+parentClassOf :: Value -> Maybe Value
+parentClassOf cls =
+  case dictLookup (VSym "__parent") (dictPairs cls) of
+    Just v -> Just v
+    Nothing -> case dictLookup (VStr "__parent") (dictPairs cls) of
+                 Just v -> Just v
+                 Nothing -> Nothing
 
 plainMethod :: VMState -> Value -> String -> [Value] -> IO Value
 plainMethod st recv name args =

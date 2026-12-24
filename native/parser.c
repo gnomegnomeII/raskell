@@ -392,24 +392,72 @@ static int parse_many_patterns(Pattern ***out, int *count) {
   return n;
 }
 
+static const char *ts_method_name = "";
+static const char *ts_defining_class = "";
+static int ts_has_parent = 0;
+static char **ts_params = NULL;
+static int ts_nparams = 0;
+
+static void collect_pat_vars(Pattern *pat, char ***names, int *n) {
+  int i;
+  if (!pat) return;
+  if (pat->kind == PAT_VAR && pat->name) {
+    *names = prealloc(*names, sizeof(char *) * (*n + 1));
+    (*names)[*n] = pat->name;
+    (*n)++;
+  }
+  for (i = 0; i < pat->nsubs; i++) collect_pat_vars(pat->subs[i], names, n);
+}
+
+static char *super_method_name(void) {
+  size_t dlen = strlen(ts_defining_class);
+  size_t mlen = strlen(ts_method_name);
+  char *name = pmalloc(dlen + mlen + 10);
+  memcpy(name, "__super_", 8);
+  memcpy(name + 8, ts_defining_class, dlen);
+  name[8 + dlen] = '.';
+  memcpy(name + 8 + dlen + 1, ts_method_name, mlen + 1);
+  return name;
+}
+
 static Node *transform_self(Node *e) {
   if (!e) return NULL;
   int i;
+  if (ts_has_parent && e->kind == EX_VAR && e->text && strcmp(e->text, "super") == 0) {
+    Node *m = node_new(EX_METHOD);
+    m->text = super_method_name();
+    add_kid(m, node_text(EX_VAR, "self"));
+    for (i = 0; i < ts_nparams; i++) add_kid(m, node_text(EX_VAR, ts_params[i]));
+    return m;
+  }
+  if (ts_has_parent && e->kind == EX_CALL && e->nkids > 0 && e->kids[0]->kind == EX_VAR && e->kids[0]->text && strcmp(e->kids[0]->text, "super") == 0) {
+    Node *m = node_new(EX_METHOD);
+    m->text = super_method_name();
+    add_kid(m, node_text(EX_VAR, "self"));
+    for (i = 1; i < e->nkids; i++) add_kid(m, transform_self(e->kids[i]));
+    return m;
+  }
   if (e->kind == EX_VAR && e->text && e->text[0] == '@') {
     Node *recv = node_text(EX_VAR, "self");
     Node *m = node_new(EX_METHOD);
-    m->text = pstrdup(e->text + 1);
+    {
+      size_t flen = strlen(e->text + 1);
+      m->text = pmalloc(flen + 9);
+      memcpy(m->text, "__field_", 8);
+      memcpy(m->text + 8, e->text + 1, flen + 1);
+    }
     add_kid(m, recv);
     return m;
   }
   if (e->kind == EX_ASSIGN && e->text && e->text[0] == '@') {
     Node *recv = node_text(EX_VAR, "self");
     Node *m = node_new(EX_METHOD);
-    size_t len = strlen(e->text);
-    m->text = pmalloc(len + 2);
-    memcpy(m->text, e->text + 1, len - 1);
-    m->text[len - 1] = '=';
-    m->text[len] = '\0';
+    {
+      size_t flen = strlen(e->text + 1);
+      m->text = pmalloc(flen + 12);
+      memcpy(m->text, "__setfield_", 11);
+      memcpy(m->text + 11, e->text + 1, flen + 1);
+    }
     add_kid(m, recv);
     if (e->nkids > 0) add_kid(m, transform_self(e->kids[0]));
     return m;
@@ -417,11 +465,12 @@ static Node *transform_self(Node *e) {
   if (e->kind == EX_GLOBALASSIGN && e->text && e->text[0] == '@') {
     Node *recv = node_text(EX_VAR, "self");
     Node *m = node_new(EX_METHOD);
-    size_t flen = strlen(e->text + 1);
-    m->text = pmalloc(flen + 2);
-    memcpy(m->text, e->text + 1, flen);
-    m->text[flen] = '=';
-    m->text[flen + 1] = '\0';
+    {
+      size_t flen = strlen(e->text + 1);
+      m->text = pmalloc(flen + 12);
+      memcpy(m->text, "__setfield_", 11);
+      memcpy(m->text + 11, e->text + 1, flen + 1);
+    }
     add_kid(m, recv);
     if (e->nkids > 0) add_kid(m, transform_self(e->kids[0]));
     return m;
@@ -429,9 +478,21 @@ static Node *transform_self(Node *e) {
   if (e->kind == EX_GLOBAL && e->text && e->text[0] == '@') {
     Node *recv = node_text(EX_VAR, "self");
     Node *m = node_new(EX_METHOD);
-    m->text = pstrdup(e->text + 1);
+    {
+      size_t flen = strlen(e->text + 1);
+      m->text = pmalloc(flen + 9);
+      memcpy(m->text, "__field_", 8);
+      memcpy(m->text + 8, e->text + 1, flen + 1);
+    }
     add_kid(m, recv);
     return m;
+  }
+  if (e->kind == EX_LAMBDA) {
+    int saved_parent = ts_has_parent;
+    ts_has_parent = 0;
+    for (i = 0; i < e->nkids; i++) e->kids[i] = transform_self(e->kids[i]);
+    ts_has_parent = saved_parent;
+    return e;
   }
   for (i = 0; i < e->nkids; i++) e->kids[i] = transform_self(e->kids[i]);
   for (i = 0; i < e->nbinds; i++) {
@@ -774,9 +835,19 @@ static void class_add_entry(Node *dict, const char *key, Node *value) {
   dict_add(dict, k, value);
 }
 
-static Node *lambda_wrap_self(Bind *method) {
+static Node *lambda_wrap_self(Bind *method, const char *parent, const char *cname) {
   Clause *c = method->clauses[0];
-  Node *body = transform_self(c->body);
+  Node *body;
+  int pi;
+  ts_method_name = method->name;
+  ts_defining_class = cname ? cname : "";
+  ts_has_parent = parent != NULL;
+  ts_params = NULL;
+  ts_nparams = 0;
+  for (pi = 0; pi < c->npats; pi++) collect_pat_vars(c->pats[pi], &ts_params, &ts_nparams);
+  body = transform_self(c->body);
+  ts_has_parent = 0;
+  ts_nparams = 0;
   Node *lam = node_new(EX_LAMBDA);
   lam->pats = pmalloc(sizeof(Pattern *) * (c->npats + 1));
   Pattern *self_pat = pat_new(PAT_VAR);
@@ -810,7 +881,7 @@ static Bind *parse_class_decl(void) {
     if (at_ident("end") || at_eof()) break;
     if (at_ident("def")) {
       Bind *method = parse_def_bind();
-      class_add_entry(dict, method->name, lambda_wrap_self(method));
+      class_add_entry(dict, method->name, lambda_wrap_self(method, parent, cname));
       continue;
     }
     if (at_ident("attr")) {
@@ -826,7 +897,12 @@ static Bind *parse_class_decl(void) {
         get_lam->pats[0] = sp;
         get_lam->npats = 1;
         Node *get_call = node_new(EX_METHOD);
-        get_call->text = pstrdup(field);
+        {
+          size_t flen = strlen(field);
+          get_call->text = pmalloc(flen + 9);
+          memcpy(get_call->text, "__field_", 8);
+          memcpy(get_call->text + 8, field, flen + 1);
+        }
         add_kid(get_call, node_text(EX_VAR, "self"));
         add_kid(get_lam, get_call);
         class_add_entry(dict, field, get_lam);
@@ -839,10 +915,9 @@ static Bind *parse_class_decl(void) {
         set_lam->npats = 2;
         Node *set_call = node_new(EX_METHOD);
         size_t flen = strlen(field);
-        set_call->text = pmalloc(flen + 2);
-        memcpy(set_call->text, field, flen);
-        set_call->text[flen] = '=';
-        set_call->text[flen + 1] = '\0';
+        set_call->text = pmalloc(flen + 12);
+        memcpy(set_call->text, "__setfield_", 11);
+        memcpy(set_call->text + 11, field, flen + 1);
         add_kid(set_call, node_text(EX_VAR, "self"));
         add_kid(set_call, node_text(EX_VAR, "v"));
         add_kid(set_lam, set_call);
@@ -1724,7 +1799,7 @@ static int can_start_app_arg(int seen_arg) {
   if (is_sep(t) || t->kind == TK_EOF) return 0;
   if (t->kind == TK_INT || t->kind == TK_FLOAT || t->kind == TK_STR || t->kind == TK_SYM || t->kind == TK_GLOBAL) return 1;
   if (t->kind == TK_PUNCT && strchr("([{", t->text[0])) return 1;
-  if (tok_is_op(t, "-")) return seen_arg && t->space_before;
+  if (tok_is_op(t, "-")) return 0;
   if (tok_is_op(t, "+")) return 0;
   if (tok_is_op(t, "!")) return 1;
   if (t->kind == TK_TYPE) return 1;
@@ -1839,7 +1914,8 @@ static Node *postfix_loop(Node *node) {
         Node **args = parse_paren_args(&na);
         int i;
         for (i = 0; i < na; i++) add_kid(method, args[i]);
-      } else if (can_start_app_arg(0) && peek()->line == mt->line && !tok_is_punct(peek(), '{')) {
+      } else if (can_start_app_arg(0) && peek()->line == mt->line && !tok_is_punct(peek(), '{') &&
+                 !(tok_is_punct(peek(), '[') && !peek()->space_before)) {
         for (;;) {
           add_kid(method, parse_postfix_expr());
           if (!eat_punct(',')) break;

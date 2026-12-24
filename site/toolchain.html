@@ -63,6 +63,22 @@ ghc -O2 -isrc -o raskell-bin src/Main/Main.hs -lssl -lcrypto -lsqlite3
 </section>
 
 <section>
+  <h2>Native compiler (C)</h2>
+  <p>Alongside the VM there is a second compiler written in C99. It parses the
+  same language, emits C with an embedded runtime, and calls a platform C
+  compiler:</p>
+  <pre><code>cc -std=c99 -O2 -o raskellcc native/lexer.c native/parser.c native/codegen.c native/main.c -lm
+./raskellcc app.rhs                               # host: app.out (app.exe on Windows)
+./raskellcc app.rhs --target linux --arch aarch64
+./raskellcc app.rhs --target macos --arch arm64
+./raskellcc app.rhs --target windows --arch x86_64
+./raskellcc app.rhs --emit-c -o app.c</code></pre>
+  <p><code>--cc</code> picks the compiler driver, <code>--keep-c</code> keeps the
+  generated C. Libraries (pthreads/Winsock, sqlite3, OpenSSL) are linked per
+  target. It passes the same golden suite as the VM, byte for byte.</p>
+</section>
+
+<section>
   <h2>File types</h2>
   <p><code>.rhs</code> and <code>.rk</code> sources &middot; <code>.ro</code> objects &middot;
   <code>.exe</code> linked images &middot; <code>.rhspkg</code> manifests &middot;

@@ -1,0 +1,19 @@
+total = 0
+for x in 1..10
+  if x == 3
+    next
+  end
+  if x == 6
+    break
+  end
+  total = total + x
+end
+puts total
+i = 0
+while true
+  i = i + 1
+  if i == 4
+    break
+  end
+end
+puts i

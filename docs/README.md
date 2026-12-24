@@ -20,7 +20,7 @@ Start with these:
 - [DESIGN.md](DESIGN.md) - why Raskell exists, the compilation stages,
   indentation rules, startup and performance notes.
 - [OBJECT_FORMAT.md](OBJECT_FORMAT.md) - the `.ro` / `.exe` file format.
-  It's my own format, and yes, it's still an early one.
+  My own format; its limitations are listed in the doc.
 
 There are also per-editor notes under `editors/` (Vim, Neovim/LazyVim,
 VSCode) if you want highlighting and diagnostics while you write code;
@@ -28,11 +28,11 @@ VSCode) if you want highlighting and diagnostics while you write code;
 
 ## Where things actually stand
 
-Raskell runs real programs today: the VM, the compiler, the type checker,
-the linker, the JIT, and the assembler all work. It's also still an early
-project. Some pieces are rougher than others, and I say so in the docs
-instead of pretending otherwise. If a doc claims something works, I ran it
-at least once.
+Raskell 1.0 runs real programs: the VM, the compiler, the type checker,
+the linker, the JIT, and the assembler all work, and a second compiler
+written in C passes the same test suite. What is still rough is said so in
+the docs - start with [ROADMAP.md](ROADMAP.md). If a doc claims something
+works, I ran it at least once.
 
 ## If you're new here
 

@@ -437,9 +437,7 @@ isResolvable env name = do
   st <- get
   let inEnv = Map.member name env
       inGlobal = Map.member name (csGlobals st)
-      inFunc = Map.member name (csFuncs st)
-      inBuiltin = Map.member name builtinNameMap
-  return (inEnv || inGlobal || inFunc || inBuiltin)
+  return (inEnv || inGlobal)
 
 isLocalCapture :: Env -> String -> Bool
 isLocalCapture env name =

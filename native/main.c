@@ -1,4 +1,5 @@
 #include "raskell.h"
+#include "prelude_embed.h"
 
 #if defined(_WIN32)
 #define RS_HOST_WINDOWS 1
@@ -487,6 +488,12 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (strcmp(target, "host") == 0) target = host_target_name();
+  {
+    char *prelude = xstrndup_main((const char *)native_prelude_rhs, native_prelude_rhs_len - 1);
+    char *stripped = strip_directive_lines(prelude);
+    append_unit(xstrdup_main("<prelude>"), stripped);
+    free(prelude);
+  }
   for (i = 0; i < ninputs; i++) {
     if (!load_module_recursive(inputs[i])) return 1;
   }

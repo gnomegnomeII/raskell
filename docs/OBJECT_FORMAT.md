@@ -57,7 +57,7 @@ raskell app.exe             # runs the linked image
 The current image format packs the program payload into data sections; the VM
 executes the linked program. Native code emission is a future target.
 
-## Limitations (alpha)
+## Limitations
 
 - Relocation application is a stub: offsets are recorded but patching is not
   yet performed.

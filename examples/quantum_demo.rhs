@@ -1,0 +1,28 @@
+import ../stdlib/quantum
+
+# Hadamard on |0>: an even superposition.
+puts (applyGate gateH zeroState)
+
+# Deterministic readout of a few states.
+puts (measureIdx (applyGate gateH zeroState))
+puts (measureIdx (applyGate gateX zeroState))
+
+# Bell pair: perfectly correlated, 50/50 over 00 and 11.
+bell = entangle
+puts (probs bell)
+puts (measureIdx bell)
+puts (sampleIdx bell 42)
+
+# Grover search over 2 qubits, marking |11>: one iteration finds it.
+g = groverStep 2 3 uniformState2
+puts (probs g)
+puts (measureIdx g)
+
+# Quantum Fourier transform of |01>.
+puts (qft2 (basisState 2 1))
+
+# Ry rotation by pi/2 splits |0> evenly.
+puts (probs (applyGate (ryGate 1.5707963267948966) zeroState))
+
+# Entropy of the maximally mixed two-qubit outcome distribution.
+puts (shannonBits [0.25, 0.25, 0.25, 0.25])

@@ -2,23 +2,33 @@
 
 <img src="site/logo.jpg" alt="Raskell logo" width="96">
 
-Raskell is a strict, functional language I'm building in Haskell. It takes
-Haskell's expression syntax (function application, pattern matching, guards,
+Raskell is a strict, functional language I'm building. It takes Haskell's
+expression syntax (function application, pattern matching, guards,
 comprehensions) and borrows a bit of Ruby's ergonomics (`puts`, blocks like
 `{ |x| x * 2 }`, classes with `end`). It used to be called RawHaskell; I
 shortened the name to Raskell.
 
-Everything here is written in Haskell: the parser, the compiler, the VM, the
-type checker, the linker, the JIT, and the assembler. No shortcuts through
-other languages' runtimes, except GHC itself when you ask for a native
-executable.
+There are two implementations:
+
+- A Haskell one: parser, bytecode compiler, optimizer, verifier, stack VM,
+  JIT, assembler, linker, LSP, package manager, web IDE. Built with GHC.
+- A C one (`native/`): a self-hosting-style compiler with no dependency on
+  GHC at runtime. It compiles `.rhs` programs to C with an embedded runtime
+  and invokes a platform C compiler, producing executables for Linux, macOS
+  and Windows.
 
 ## Try it
 
 ```bash
-ghc -O2 -isrc -o rawhaskell-bin src/Main/Main.hs -lssl -lcrypto
+# Haskell implementation
+ghc -O2 -isrc -o rawhaskell-bin src/Main/Main.hs -lssl -lcrypto -lsqlite3
 ./rawhaskell-bin examples/test2.rhs
 ./rawhaskell-bin --repl
+
+# C implementation
+cc -std=c99 -O2 -o raskellcc native/lexer.c native/parser.c native/codegen.c native/main.c -lm
+./raskellcc examples/fib.rhs          # produces fib.out (fib.exe on Windows)
+./fib.out
 ```
 
 A taste:
@@ -30,7 +40,7 @@ puts (fib 25)
 evens = [x | x <- 1..100, x % 2 == 0]
 ```
 
-```
+```haskell
 class Point
   def init(x, y)
     @x = x
@@ -47,30 +57,38 @@ end
 ## What works today
 
 - The language: functions, pattern matching, guards, classes with
-  inheritance, blocks, comprehensions, pipelines, ranges, dicts, string
-  interpolation, try/catch/throw, mutable locals, refs, lazy/force, and a
-  module system with `import`.
+  inheritance and `super`, `attr` accessors, blocks, comprehensions (list
+  and dict), pipelines, ranges, dicts, string interpolation, try/catch,
+  mutable locals, refs, `lazy`/`force`, `break`/`next`, and a module system
+  with `import`.
 - A bytecode compiler, an optimizing pass, a verifier, and a stack VM.
 - A JIT that turns hot functions into native code through clang and dlopen.
 - An assembler for the VM's own instruction set, with binary
   encoding/decoding.
-- A type/effect checker with did-you-mean errors.
-- Backends that emit GHC Haskell, LIR, C, and x86-64 assembly.
-- My own `.ro` object format and a linker that produces `.exe` images, plus
-  native executables via `--exe`.
-- Sockets and TLS over OpenSSL (no curl), SHA-256, random bytes, Base64.
+- A type/effect checker with did-you-mean errors, and a lint pass that
+  warns about non-exhaustive matches.
+- A standard prelude of ~55 functions, plus stdlib packages: `json`,
+  `strutil`, `list`, `math`, `matrix`, `stats`, `ai`, and `quantum`.
+- Sockets and TLS over OpenSSL, SHA-256, random bytes, Base64, SQLite.
+- Threads (`spawn`/`await`), channels, value marshalling, and a distributed
+  eval node (`raskell serve` / `remote_eval`).
 - A package format (`.rhspkg`), an LSP server, editor configs for Vim,
-  Neovim/LazyVim, and VSCode.
+  Neovim/LazyVim, Helix, and VSCode.
+- The C compiler cross-targets Linux, macOS and Windows and passes the same
+  golden test suite as the VM, with byte-identical output.
 
 File extensions: `.rhs` and `.rk` are sources, `.ro` objects, `.exe` linked
-images.
+images, `.rasm` VM assembly, `.rhspkg` packages.
 
-## Honest status
+## Status
 
-This is an early, working project - not a finished language. Some things are
-solid (the VM, the compiler, the linker pipeline), some are rough (the type
-checker is gradual and forgiving, the C/ASM backends are sketches, and the
-`.exe` image currently runs through the VM). The docs say which is which.
+Raskell is at 1.0. Both implementations pass the same 31-case golden suite
+with identical output, and the remaining limitations are deliberate,
+documented ones: the type checker is gradual rather than a full
+Hindley-Milner engine, error messages don't carry full source spans yet,
+and the C compiler's Windows/macOS paths are exercised through
+cross-toolchains rather than on the machines themselves. See
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Docs
 

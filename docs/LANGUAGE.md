@@ -127,6 +127,14 @@ Method call with no parens works when an argument follows: `xs.map f`.
 
 `$` is function application: `puts $ fib 10`.
 
+`?:` is the elvis operator: `a ?: b` is `a` when `a` is not `nil`,
+otherwise `b`:
+
+```haskell
+puts (nil ?: 5)      -- 5
+puts ("x" ?: 7)      -- x
+```
+
 ## Classes & Objects
 
 Classes are declared with `class ... end`:
@@ -199,8 +207,8 @@ puts Math.square(4)      -- 16
 and call yourself (`p.to_s`), it isn't used automatically by `puts` or by
 string interpolation.
 
-`def x=(v)` is the setter syntax, but property assignment currently stores
-the field directly instead of calling it:
+`def x=(v)` is the setter syntax. If the class defines a setter, property
+assignment calls it; otherwise the field is written directly:
 
 ```haskell
 class Box
@@ -217,12 +225,12 @@ end
 
 b = Box.new
 b.v = 7
-puts b.v      -- 7, not 70: the assignment wrote the field itself
+puts b.v      -- 70: the setter ran
 ```
 
-One more rough edge: an `attr` getter on a field that was never assigned
-recurses instead of returning `nil`, so assign the ivar in `init` (or don't
-use `attr` for it).
+`attr name, age` generates both accessors. Reading an `attr` field that was
+never assigned returns `nil`, so `c = Cfg.new` followed by `c.missing` is
+`nil`, not an error.
 
 ### Inheritance
 
@@ -250,8 +258,25 @@ puts Dog.new("Rex").describe   -- Rex says woof
 
 `class Dog < Animal` sets `Animal` as the parent. Method and `init` lookup
 walk the parent chain, so `Dog.new` uses `Animal`'s `init` and `describe`,
-and `speak` is overridden. There is no `super` yet. `examples/inherit.rhs`
-has the longer version with two subclasses.
+and `speak` is overridden.
+
+Inside a method, `super` calls the same method on the parent class:
+
+```haskell
+class Dog < Animal
+  def speak
+    "woof"
+  end
+  def describe
+    super()          -- "..." + the parent's describe, with @name set
+  end
+end
+```
+
+`super` (no parentheses) forwards the current method's arguments; `super(args)`
+passes exactly those. Lookup starts at the parent of the class where the
+method was defined, so chains of overrides work. `examples/inherit.rhs` has
+the longer version with two subclasses.
 
 ## Patterns
 
@@ -373,7 +398,26 @@ Loaded automatically: `identity`, `const`, `flip`, `compose`, `curry2`,
 `uncurry2`, `even`, `odd`, `inc`, `dec`, `negate`, `isEmpty`, `notEmpty`,
 `repeat`, `countIf`, `sumBy`, `group2`, `pairs`, `fst`, `snd`, `swap`, `maybe`,
 `defaultTo`, `between`, `sign`, `avg`, `median`, `enumerate`, `anyNil`,
-`concatMap`, `times2`, `trace`, `assertEq`.
+`concatMap`, `times2`, `trace`, `assertEq`, `apply`, `foldr`, `scanl`,
+`takeWhile`, `dropWhile`, `iterate`, `filterMap`, `mapWithIndex`, `words`,
+`unwords`, `lines`, `unlines`, `capitalize`, `mapValues`, `lcm`, `factorial`,
+`isPrime`, `primes`, `clampTo`.
+
+## Packages
+
+The `stdlib/` directory ships Raskell-source packages loaded with
+`import ../stdlib/name`:
+
+| package | contents |
+|---|---|
+| `json` | `json_parse`, `json_encode` |
+| `strutil` | casing, padding, splitting helpers |
+| `list` | safe head/tail, chunking, windows, zips |
+| `math` | constants, trig/log series, floor/ceil div, primes |
+| `matrix` | transpose, multiply, determinant, row echelon |
+| `stats` | mean, variance, quantiles, correlation, linreg, histograms |
+| `ai` | chat-request building, embeddings helpers, prompt utilities |
+| `quantum` | qubit states, gates, Bell pairs, Grover, QFT, measurement |
 
 ## Modules
 
@@ -534,6 +578,25 @@ raskell init [dir] [name]    # start a project
 raskell run                 # run the project entry
 raskell check               # type check the project
 ```
+
+### Native compiler (C)
+
+`native/` contains a second implementation of the compiler written in C99.
+It parses the same language, then emits C with an embedded runtime and
+invokes a C compiler:
+
+```bash
+raskellcc app.rhs                                # host target: app.out / app.exe
+raskellcc app.rhs --target linux --arch aarch64
+raskellcc app.rhs --target macos --arch arm64
+raskellcc app.rhs --target windows --arch x86_64
+raskellcc app.rhs --emit-c -o app.c              # just the generated C
+```
+
+Output naming follows the target: `linux` and `macos` produce `<stem>.out`,
+`windows` produces `<stem>.exe`; `--cc` chooses the compiler driver and
+`--keep-c` keeps the intermediate file. Libraries (pthreads/Winsock,
+sqlite3, OpenSSL) are linked per target.
 
 The editor setups, the language server's capabilities, and the web IDE are
 described in [EDITORS.md](EDITORS.md).

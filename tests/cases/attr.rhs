@@ -1,0 +1,21 @@
+class Cfg
+  attr name, missing
+end
+c = Cfg.new
+puts c.missing
+c.name = "hi"
+puts c.name
+class Box
+  def init
+    @v = 0
+  end
+  def v
+    @v
+  end
+  def v=(x)
+    @v = x * 10
+  end
+end
+b = Box.new
+b.v = 7
+puts b.v

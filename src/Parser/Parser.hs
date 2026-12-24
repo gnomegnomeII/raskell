@@ -510,7 +510,7 @@ parseClassDecl = do
   skipSeps
   members <- classMembers []
   _ <- eatIdent "end"
-  entries <- foldlM combine [] members
+  entries <- foldlM (combineWith parent cname) [] members
   let parentEntry = case parent of
         Just pn -> [(ELit (LSym "__parent"), EVar pn)]
         Nothing -> []
@@ -521,18 +521,18 @@ parseClassDecl = do
       dictExpr = EDict (classMeta ++ parentEntry ++ entries)
   return (Bind cname Nothing [] [Clause [] Nothing dictExpr])
   where
-    combine acc (MemberDef b) = do
+    combineWith parent cname acc (MemberDef b) = do
       let methodName = bName b
           mclauses = bClauses b
           lamExpr = case mclauses of
-            [Clause pats _ body] -> ELambda (PVar "self" : pats) (transformSelf body)
+            [Clause pats _ body] -> ELambda (PVar "self" : pats) (transformSelfCtx (methodName, parent /= Nothing, concatMap patternVars pats, cname) body)
             _ -> ELambda [PVar "self"] (ELit LNil)
       return (acc ++ [(ELit (LSym methodName), lamExpr)])
-    combine acc (MemberAttr names) = do
-      let getters = [(ELit (LSym n), ELambda [PVar "self"] (EMethod (EVar "self") n [])) | n <- names]
-          setters = [(ELit (LSym (n ++ "=")), ELambda [PVar "self", PVar "v"] (EMethod (EVar "self") (n ++ "=") [EVar "v"])) | n <- names]
+    combineWith _parent _cname acc (MemberAttr names) = do
+      let getters = [(ELit (LSym n), ELambda [PVar "self"] (EMethod (EVar "self") ("__field_" ++ n) [])) | n <- names]
+          setters = [(ELit (LSym (n ++ "=")), ELambda [PVar "self", PVar "v"] (EMethod (EVar "self") ("__setfield_" ++ n) [EVar "v"])) | n <- names]
       return (acc ++ getters ++ setters)
-    combine acc MemberEmpty = return acc
+    combineWith _parent _cname acc MemberEmpty = return acc
 
 data ClassMember
   = MemberDef Bind
@@ -583,63 +583,72 @@ foldlM _ z [] = return z
 foldlM f z (x : xs) = f z x >>= \z' -> foldlM f z' xs
 
 transformSelf :: Expr -> Expr
-transformSelf expr =
+transformSelf = transformSelfCtx ("", False, [], "")
+
+transformSelfCtx :: (String, Bool, [String], String) -> Expr -> Expr
+transformSelfCtx ctx@(mname, hasParent, params, defining) expr =
   case expr of
-    EGlobal ('@' : fld) -> EMethod (EVar "self") fld []
-    EGlobalAssign ('@' : fld) v -> EMethod (EVar "self") (fld ++ "=") [transformSelf v]
+    EGlobal ('@' : fld) -> EMethod (EVar "self") ("__field_" ++ fld) []
+    EGlobalAssign ('@' : fld) v -> EMethod (EVar "self") ("__setfield_" ++ fld) [transformSelfCtx ctx v]
+    EVar "super" | hasParent -> EMethod (EVar "self") ("__super_" ++ defining ++ "." ++ mname) (map EVar params)
+    ECall (EVar "super") args | hasParent -> EMethod (EVar "self") ("__super_" ++ defining ++ "." ++ mname) (map (transformSelfCtx ctx) args)
     ELit l -> ELit l
     EVar n -> EVar n
     EGlobal g -> EGlobal g
-    EList es -> EList (map transformSelf es)
-    EDict es -> EDict [(transformSelf k, transformSelf v) | (k, v) <- es]
-    ERecord fs -> ERecord [(n, transformSelf e) | (n, e) <- fs]
-    ERange a b incl -> ERange (transformSelf a) (transformSelf b) incl
-    EInterp ps -> EInterp [either Left (Right . transformSelf) p | p <- ps]
-    ELambda pats body -> ELambda pats (transformSelf body)
-    ELambdaEff pats effs body -> ELambdaEff pats effs (transformSelf body)
-    ECall f args -> ECall (transformSelf f) (map transformSelf args)
-    EInfix op a b -> EInfix op (transformSelf a) (transformSelf b)
-    EMethod r n args -> EMethod (transformSelf r) n (map transformSelf args)
-    EIndex a b -> EIndex (transformSelf a) (transformSelf b)
-    EStoreIndex a b c -> EStoreIndex (transformSelf a) (transformSelf b) (transformSelf c)
-    EIf c a b -> EIf (transformSelf c) (transformSelf a) (transformSelf b)
-    ECase s alts -> ECase (transformSelf s) [(p, fmap transformSelf g, transformSelf b) | (p, g, b) <- alts]
-    ELet binds body -> ELet [transformBind b | b <- binds] (transformSelf body)
-    ELetRec binds body -> ELetRec [transformBind b | b <- binds] (transformSelf body)
-    ESeq es -> ESeq (map transformSelf es)
-    EBindStmt b -> EBindStmt (transformBind b)
-    EAssign n e -> EAssign n (transformSelf e)
-    EGlobalAssign n e -> EGlobalAssign n (transformSelf e)
-    EOpAssign n op e -> EOpAssign n op (transformSelf e)
-    EComp body gens -> EComp (transformSelf body) [transformGen g | g <- gens]
-    EWhile c b -> EWhile (transformSelf c) (transformSelf b)
-    EFor pat src body -> EFor pat (transformSelf src) (transformSelf body)
-    EReturn e -> EReturn (transformSelf e)
-    ENeg e -> ENeg (transformSelf e)
-    ENot e -> ENot (transformSelf e)
-    EAnd a b -> EAnd (transformSelf a) (transformSelf b)
-    EOr a b -> EOr (transformSelf a) (transformSelf b)
+    EList es -> EList (map (transformSelfCtx ctx) es)
+    EDict es -> EDict [(transformSelfCtx ctx k, transformSelfCtx ctx v) | (k, v) <- es]
+    ERecord fs -> ERecord [(n, transformSelfCtx ctx e) | (n, e) <- fs]
+    ERange a b incl -> ERange (transformSelfCtx ctx a) (transformSelfCtx ctx b) incl
+    EInterp ps -> EInterp [either Left (Right . transformSelfCtx ctx) p | p <- ps]
+    ELambda pats body -> ELambda pats (transformSelfCtx (mname, False, [], defining) body)
+    ELambdaEff pats effs body -> ELambdaEff pats effs (transformSelfCtx (mname, False, [], defining) body)
+    ECall f args -> ECall (transformSelfCtx ctx f) (map (transformSelfCtx ctx) args)
+    EInfix op a b -> EInfix op (transformSelfCtx ctx a) (transformSelfCtx ctx b)
+    EMethod r n args -> EMethod (transformSelfCtx ctx r) n (map (transformSelfCtx ctx) args)
+    EIndex a b -> EIndex (transformSelfCtx ctx a) (transformSelfCtx ctx b)
+    EStoreIndex a b c -> EStoreIndex (transformSelfCtx ctx a) (transformSelfCtx ctx b) (transformSelfCtx ctx c)
+    EIf c a b -> EIf (transformSelfCtx ctx c) (transformSelfCtx ctx a) (transformSelfCtx ctx b)
+    ECase s alts -> ECase (transformSelfCtx ctx s) [(p, fmap (transformSelfCtx ctx) g, transformSelfCtx ctx b) | (p, g, b) <- alts]
+    ELet binds body -> ELet [transformBindCtx ctx b | b <- binds] (transformSelfCtx ctx body)
+    ELetRec binds body -> ELetRec [transformBindCtx ctx b | b <- binds] (transformSelfCtx ctx body)
+    ESeq es -> ESeq (map (transformSelfCtx ctx) es)
+    EBindStmt b -> EBindStmt (transformBindCtx ctx b)
+    EAssign n e -> EAssign n (transformSelfCtx ctx e)
+    EGlobalAssign n e -> EGlobalAssign n (transformSelfCtx ctx e)
+    EOpAssign n op e -> EOpAssign n op (transformSelfCtx ctx e)
+    EComp body gens -> EComp (transformSelfCtx ctx body) [transformGenCtx ctx g | g <- gens]
+    EWhile c b -> EWhile (transformSelfCtx ctx c) (transformSelfCtx ctx b)
+    EFor pat src body -> EFor pat (transformSelfCtx ctx src) (transformSelfCtx ctx body)
+    EReturn e -> EReturn (transformSelfCtx ctx e)
+    ENeg e -> ENeg (transformSelfCtx ctx e)
+    ENot e -> ENot (transformSelfCtx ctx e)
+    EAnd a b -> EAnd (transformSelfCtx ctx a) (transformSelfCtx ctx b)
+    EOr a b -> EOr (transformSelfCtx ctx a) (transformSelfCtx ctx b)
     EEmpty -> EEmpty
-    EVarDecl n mty e -> EVarDecl n mty (transformSelf e)
-    EVarMut n mty e -> EVarMut n mty (transformSelf e)
-    ESet n e -> ESet n (transformSelf e)
-    ERef e -> ERef (transformSelf e)
-    EDeref e -> EDeref (transformSelf e)
-    ERaw s es -> ERaw s (map transformSelf es)
-    ERawBlock es -> ERawBlock (map transformSelf es)
-    ETypeAs e ty -> ETypeAs (transformSelf e) ty
-    ETry e var h -> ETry (transformSelf e) var (transformSelf h)
-    EThrow e -> EThrow (transformSelf e)
-    EWith e effs -> EWith (transformSelf e) effs
-    EStructuralAccess e fld -> EStructuralAccess (transformSelf e) fld
-    EStructuralUpdate e fld v -> EStructuralUpdate (transformSelf e) fld (transformSelf v)
+    EVarDecl n mty e -> EVarDecl n mty (transformSelfCtx ctx e)
+    EVarMut n mty e -> EVarMut n mty (transformSelfCtx ctx e)
+    ESet n e -> ESet n (transformSelfCtx ctx e)
+    ERef e -> ERef (transformSelfCtx ctx e)
+    EDeref e -> EDeref (transformSelfCtx ctx e)
+    ERaw s es -> ERaw s (map (transformSelfCtx ctx) es)
+    ERawBlock es -> ERawBlock (map (transformSelfCtx ctx) es)
+    ETypeAs e ty -> ETypeAs (transformSelfCtx ctx e) ty
+    ETry e var h -> ETry (transformSelfCtx ctx e) var (transformSelfCtx ctx h)
+    EThrow e -> EThrow (transformSelfCtx ctx e)
+    EWith e effs -> EWith (transformSelfCtx ctx e) effs
+    EStructuralAccess e fld -> EStructuralAccess (transformSelfCtx ctx e) fld
+    EStructuralUpdate e fld v -> EStructuralUpdate (transformSelfCtx ctx e) fld (transformSelfCtx ctx v)
+    ELazy e -> ELazy (transformSelfCtx ctx e)
+    EForce e -> EForce (transformSelfCtx ctx e)
+    EBreak -> EBreak
+    ENext -> ENext
 
-transformBind :: Bind -> Bind
-transformBind b = b { bClauses = [Clause ps (fmap transformSelf g) (transformSelf body) | Clause ps g body <- bClauses b] }
+transformBindCtx :: (String, Bool, [String], String) -> Bind -> Bind
+transformBindCtx ctx b = b { bClauses = [Clause ps (fmap (transformSelfCtx ctx) g) (transformSelfCtx ctx body) | Clause ps g body <- bClauses b] }
 
-transformGen :: Gen -> Gen
-transformGen (GenBind p e) = GenBind p (transformSelf e)
-transformGen (GenGuard e) = GenGuard (transformSelf e)
+transformGenCtx :: (String, Bool, [String], String) -> Gen -> Gen
+transformGenCtx ctx (GenBind p e) = GenBind p (transformSelfCtx ctx e)
+transformGenCtx ctx (GenGuard e) = GenGuard (transformSelfCtx ctx e)
 
 seqExpr :: [Expr] -> Expr
 seqExpr [] = EEmpty
@@ -1604,6 +1613,7 @@ canStartMethodArg = do
     then return False
     else case tKind t of
            TPunct '{' -> return False
+           TPunct '[' -> return (tSpace t)
            _ -> canStartAppArg False
 
 parsePostfixExpr :: Parser Expr
