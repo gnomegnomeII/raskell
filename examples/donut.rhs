@@ -1,0 +1,106 @@
+-- A rotating torus rendered in ASCII, no libraries.
+-- Pure Raskell: series trigonometry, a depth buffer, and string joining.
+
+twoPi = 6.283185307179586
+
+sinQ x = sinTermsQ (normQ x) 0 (normQ x)
+
+sinTermsQ a n term =
+  if n >= 18
+    then 0.0
+    else term + sinTermsQ a (n + 1) (0.0 - term * a * a / to_f ((2 * n + 2) * (2 * n + 3)))
+
+cosQ x = cosTermsQ (normQ x) 0 1.0
+
+cosTermsQ a n term =
+  if n >= 18
+    then 0.0
+    else term + cosTermsQ a (n + 1) (0.0 - term * a * a / to_f ((2 * n + 1) * (2 * n + 2)))
+
+normQ x =
+  let y = x - twoPi * to_f (floor (x / twoPi))
+  in if y > 3.141592653589793 then y - twoPi else if y < 0.0 - 3.141592653589793 then y + twoPi else y
+
+vdot u v = u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+
+rotY p a =
+  let c = cosQ a
+      s = sinQ a
+  in [p[0] * c + p[2] * s, p[1], 0.0 - p[0] * s + p[2] * c]
+
+rotX p b =
+  let c = cosQ b
+      s = sinQ b
+  in [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c]
+
+lightV = [0.0, 0.7071067811865476, 0.0 - 0.7071067811865476]
+
+rampStr = ".,-~:;=!*#$@"
+
+rampAt i = rampStr.substring(i, 1)
+
+qAngle k n = twoPi * to_f k / to_f n
+
+-- One torus surface point, projected. Returns [] when off screen,
+-- behind the camera, or facing away from the light.
+torusPoint a b th ph =
+  let ct = cosQ th
+      st = sinQ th
+      cp = cosQ ph
+      sp = sinQ ph
+      ring = 1.0 + 0.5 * ct
+      p = [ring * cp, 0.5 * st, ring * sp]
+      n = [ct * cp, st, ct * sp]
+      pr = rotX (rotY p a) b
+      nr = rotX (rotY n a) b
+      dz = 3.2 - pr[2]
+  in if dz < 0.3
+    then []
+    else
+      let sx = floor (32.0 + pr[0] / dz * 30.0)
+          sy = floor (8.0 - pr[1] / dz * 15.0)
+          lum = vdot nr lightV
+      in if sx < 0 || sx > 63 || sy < 0 || sy > 15 || lum <= 0.0
+        then []
+        else [[sy, sx, lum]]
+
+surfacePoints a b =
+  [ rec | ti <- 0..59, pj <- 0..23, rec <- torusPoint a b (qAngle ti 60) (qAngle pj 24) ]
+
+-- Depth buffer: one association list per screen row, keeping the
+-- brightest-lit sample at each column (max z wins via painter order).
+rowIns [] sx lum idx = [[sx, lum, idx]]
+rowIns [[x, l0, i0], ...rest] sx lum idx =
+  if x == sx
+    then (if lum > l0 then [[x, lum, idx]] ++ rest else [[x, l0, i0]] ++ rest)
+    else [[x, l0, i0]] ++ rowIns rest sx lum idx
+
+replaceAt xs i v = [if j == i then v else x | [j, x] <- zip (0..length xs - 1) xs]
+
+placePoint rows [sy, sx, lum] =
+  let idx = floor (lum * 11.0)
+      row = rows[sy]
+  in replaceAt rows sy (rowIns row sx lum idx)
+
+renderFrame a b =
+  let rows0 = [[] | _ <- 0..15]
+      rows = foldl placePoint rows0 (surfacePoints a b)
+  in [frameRow r | r <- rows]
+
+cellChar row x =
+  if length row == 0
+    then " "
+    else
+      let h = head row
+      in if h[0] == x then rampAt h[2] else cellChar (tail row) x
+
+frameRow row = [cellChar row x | x <- 0..63].join("")
+
+-- Three frames, spinning.
+for k in 0..2
+  puts "== frame #{k} =="
+  aK = 0.4 + 0.6 * to_f k
+  bK = 0.9 + 0.45 * to_f k
+  (renderFrame aK bK).each { |r| puts r }
+  puts ""
+end
