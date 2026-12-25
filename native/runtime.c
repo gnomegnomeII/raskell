@@ -1509,6 +1509,15 @@ static const char *rs_builtin_names[] = {
   "ffi_lib", "ffi_sym", "ffi_call", "ffi_close",
   "mem_stats", "set_alloc_hook",
   "&", "^", ">>", "bnot", "items", "slice", "sprintf", "int_of_base", "to_s_base",
+  "str_reverse", "str_repeat", "str_pad_left", "str_pad_right", "str_trim",
+  "str_trim_start", "str_trim_end", "str_count", "str_starts_any", "str_ends_any",
+  "str_slice_chars", "str_is_blank", "str_title", "str_camel", "str_snake", "str_kebab",
+  "int_abs_diff", "int_sign", "float_floor0", "int_between", "num_round_to",
+  "int_log2", "int_pow10", "float_is_nan", "float_is_inf", "int_gcd_list", "int_lcm_list",
+  "list_sum_ints", "list_product", "list_min_idx", "list_max_idx", "list_reverse_copy",
+  "list_contains_idx", "dict_keys_list", "dict_values_list", "dict_has", "dict_merge3",
+  "list_chunk", "list_windows", "list_zip3", "list_flatten1", "list_sort_ints_desc", "list_uniq_by",
+  "str_from_bytes", "bytes_from_str", "int_to_digits", "digits_to_int", "str_pad_num",
   NULL
 };
 
@@ -2045,8 +2054,6 @@ static RsValue rs_filter_impl(int nargs, RsValue *args, int keep) {
   }
 }
 
-/* systems layer: regions, mutable collections, io, ffi, allocator hook */
-
 typedef struct {
   void **ptrs;
   size_t n, cap, bytes;
@@ -2276,7 +2283,526 @@ static int rs_ffi_arg_kind(char c) {
   return 1;
 }
 
+static RsValue rs_ext_need_str(const char *what, RsValue v) {
+  v = rs_deref(v);
+  if (v.tag != RS_STR && v.tag != RS_SYM) {
+    RsBuf b;
+    buf_init(&b);
+    buf_printf(&b, "%s expects a String, got %s", what, rs_type_name(v));
+    rs_throw_value(rs_str(b.data ? b.data : "type error"));
+  }
+  return v;
+}
 
+static RsValue rs_ext_need_list(const char *what, RsValue v) {
+  v = rs_deref(v);
+  if (v.tag != RS_LIST) {
+    RsBuf b;
+    buf_init(&b);
+    buf_printf(&b, "%s expects a List, got %s", what, rs_type_name(v));
+    rs_throw_value(rs_str(b.data ? b.data : "type error"));
+  }
+  return v;
+}
+
+static RsValue rs_ext_need_dict(const char *what, RsValue v) {
+  v = rs_deref(v);
+  if (v.tag != RS_DICT) {
+    RsBuf b;
+    buf_init(&b);
+    buf_printf(&b, "%s expects a Dict, got %s", what, rs_type_name(v));
+    rs_throw_value(rs_str(b.data ? b.data : "type error"));
+  }
+  return v;
+}
+
+static int64_t rs_ext_need_int(const char *what, RsValue v) {
+  v = rs_deref(v);
+  if (v.tag != RS_INT) {
+    RsBuf b;
+    buf_init(&b);
+    buf_printf(&b, "%s expects an Int, got %s", what, rs_type_name(v));
+    rs_throw_value(rs_str(b.data ? b.data : "type error"));
+  }
+  return v.i;
+}
+
+static double rs_ext_need_num(const char *what, RsValue v) {
+  v = rs_deref(v);
+  if (v.tag == RS_INT) return (double)v.i;
+  if (v.tag == RS_FLOAT) return v.f;
+  {
+    RsBuf b;
+    buf_init(&b);
+    buf_printf(&b, "%s expects a Number, got %s", what, rs_type_name(v));
+    rs_throw_value(rs_str(b.data ? b.data : "type error"));
+  }
+  return 0;
+}
+
+static RsValue rs_ext_str_reverse(RsValue v) {
+  RsBuf b;
+  size_t i;
+  buf_init(&b);
+  for (i = v.slen; i > 0; i--) buf_putc(&b, v.s[i - 1]);
+  return rs_strn(b.data ? b.data : "", b.len);
+}
+
+static RsValue rs_ext_str_repeat(RsValue v, int64_t n) {
+  RsBuf b;
+  int64_t k;
+  buf_init(&b);
+  for (k = 0; k < n; k++) buf_write(&b, v.s, v.slen);
+  return rs_strn(b.data ? b.data : "", b.len);
+}
+
+static char rs_ext_pad_char(RsValue chv) {
+  chv = rs_deref(chv);
+  if (chv.tag == RS_STR || chv.tag == RS_SYM) {
+    if (chv.slen > 0) return chv.s[0];
+    return ' ';
+  }
+  if (chv.tag == RS_NIL) return ' ';
+  rs_throw("pad expects a String pad character");
+  return ' ';
+}
+
+static RsValue rs_ext_str_pad(RsValue v, int64_t width, int left, RsValue chv) {
+  RsBuf b;
+  char pad = rs_ext_pad_char(chv);
+  int64_t k;
+  int64_t need = width > (int64_t)v.slen ? width - (int64_t)v.slen : 0;
+  buf_init(&b);
+  if (left) {
+    for (k = 0; k < need; k++) buf_putc(&b, pad);
+    buf_write(&b, v.s, v.slen);
+  } else {
+    buf_write(&b, v.s, v.slen);
+    for (k = 0; k < need; k++) buf_putc(&b, pad);
+  }
+  return rs_strn(b.data ? b.data : "", b.len);
+}
+
+static RsValue rs_ext_str_trim_dir(RsValue v, int dir) {
+  size_t start = 0;
+  size_t end = v.slen;
+  if (dir <= 0) while (start < end && isspace((unsigned char)v.s[start])) start++;
+  if (dir >= 0) while (end > start && isspace((unsigned char)v.s[end - 1])) end--;
+  return rs_strn(v.s + start, end - start);
+}
+
+static int64_t rs_ext_count_sub(const char *hay, size_t hay_n, const char *needle, size_t needle_n) {
+  int64_t total = 0;
+  size_t i = 0;
+  if (needle_n == 0 || needle_n > hay_n) return 0;
+  while (i + needle_n <= hay_n) {
+    if (memcmp(hay + i, needle, needle_n) == 0) { total++; i += needle_n; }
+    else i++;
+  }
+  return total;
+}
+
+static int rs_ext_str_any_edge(RsValue v, RsValue prefixes, int want_start) {
+  size_t i;
+  prefixes = rs_deref(prefixes);
+  if (prefixes.tag != RS_LIST) rs_throw("edge match expects a List of strings");
+  for (i = 0; i < prefixes.list->len; i++) {
+    RsValue p = rs_ext_need_str("edge match item", prefixes.list->items[i]);
+    if (want_start) {
+      if (v.slen >= p.slen && memcmp(v.s, p.s, p.slen) == 0) return 1;
+    } else {
+      if (v.slen >= p.slen && memcmp(v.s + v.slen - p.slen, p.s, p.slen) == 0) return 1;
+    }
+  }
+  return 0;
+}
+
+static RsValue rs_ext_str_title(RsValue v) {
+  RsBuf b;
+  size_t i;
+  int word_start = 1;
+  buf_init(&b);
+  for (i = 0; i < v.slen; i++) {
+    unsigned char c = (unsigned char)v.s[i];
+    if (word_start) buf_putc(&b, (char)toupper(c));
+    else buf_putc(&b, (char)tolower(c));
+    word_start = !(isalnum(c) || c == '\'');
+  }
+  return rs_strn(b.data ? b.data : "", b.len);
+}
+
+typedef struct {
+  char **words;
+  size_t len;
+  size_t cap;
+} RsWordList;
+
+static void rs_ext_words_add(RsWordList *wl, const char *start, size_t n) {
+  if (n == 0) return;
+  if (wl->len >= wl->cap) {
+    wl->cap = wl->cap ? wl->cap * 2 : 16;
+    wl->words = rs_xrealloc(wl->words, sizeof(char *) * wl->cap);
+  }
+  wl->words[wl->len++] = rs_strdup_len(start, n);
+}
+
+static void rs_ext_split_words(RsValue v, RsWordList *wl) {
+  size_t i;
+  size_t start = 0;
+  memset(wl, 0, sizeof(*wl));
+  for (i = 0; i <= v.slen; i++) {
+    unsigned char c = i < v.slen ? (unsigned char)v.s[i] : 0;
+    if (i == v.slen || !isalnum(c)) {
+      rs_ext_words_add(wl, v.s + start, i - start);
+      start = i + 1;
+    }
+  }
+}
+
+static RsValue rs_ext_str_camel(RsValue v) {
+  RsWordList wl;
+  RsBuf b;
+  RsValue out;
+  size_t i;
+  rs_ext_split_words(v, &wl);
+  buf_init(&b);
+  for (i = 0; i < wl.len; i++) {
+    const char *w = wl.words[i];
+    size_t n = strlen(w);
+    size_t k;
+    if (b.len == 0) {
+      for (k = 0; k < n; k++) buf_putc(&b, (char)tolower((unsigned char)w[k]));
+    } else {
+      buf_putc(&b, (char)toupper((unsigned char)w[0]));
+      for (k = 1; k < n; k++) buf_putc(&b, (char)tolower((unsigned char)w[k]));
+    }
+  }
+  out = rs_strn(b.data ? b.data : "", b.len);
+  for (i = 0; i < wl.len; i++) free(wl.words[i]);
+  free(wl.words);
+  return out;
+}
+
+static RsValue rs_ext_str_delim_case(RsValue v, char delim) {
+  RsBuf b;
+  size_t i;
+  buf_init(&b);
+  for (i = 0; i < v.slen; i++) {
+    unsigned char c = (unsigned char)v.s[i];
+    if (!isalnum(c)) {
+      if (b.len > 0 && b.data[b.len - 1] != delim) buf_putc(&b, delim);
+      continue;
+    }
+    if (isupper(c)) {
+      int insert = 0;
+      if (i > 0 && b.len > 0 && b.data[b.len - 1] != delim) {
+        unsigned char prev = (unsigned char)v.s[i - 1];
+        unsigned char next = i + 1 < v.slen ? (unsigned char)v.s[i + 1] : 0;
+        if (islower(prev) || isdigit(prev) || islower(next)) insert = 1;
+      }
+      if (insert) buf_putc(&b, delim);
+      buf_putc(&b, (char)tolower(c));
+    } else {
+      buf_putc(&b, (char)tolower(c));
+    }
+  }
+  if (b.len > 0 && b.data[b.len - 1] == delim) {
+    b.len--;
+    b.data[b.len] = '\0';
+  }
+  return rs_strn(b.data ? b.data : "", b.len);
+}
+
+static int64_t rs_ext_gcd_i64(int64_t a, int64_t b) {
+  uint64_t x = a < 0 ? (uint64_t)(0ULL - (uint64_t)a) : (uint64_t)a;
+  uint64_t y = b < 0 ? (uint64_t)(0ULL - (uint64_t)b) : (uint64_t)b;
+  while (y) { uint64_t t = x % y; x = y; y = t; }
+  return (int64_t)x;
+}
+
+static double rs_ext_round_half_away(double scaled) {
+  if (scaled >= 0) return floor(scaled + 0.5);
+  return -floor(-scaled + 0.5);
+}
+
+static RsValue rs_ext_num_round_to(double x, int64_t n) {
+  double factor;
+  int64_t k;
+  if (isnan(x) || isinf(x)) return rs_float(x);
+  factor = 1;
+  for (k = 0; k < n; k++) factor *= 10;
+  return rs_float(rs_ext_round_half_away(x * factor) / factor);
+}
+
+static int64_t rs_ext_pow10_i64(int64_t n) {
+  int64_t result = 1;
+  int64_t k;
+  for (k = 0; k < n; k++) result *= 10;
+  return result;
+}
+
+static int64_t rs_ext_list_int_fold(RsValue v, const char *what, int product) {
+  size_t i;
+  int64_t acc = product ? 1 : 0;
+  v = rs_deref(v);
+  if (v.tag != RS_LIST) {
+    RsBuf b;
+    buf_init(&b);
+    buf_printf(&b, "%s expects a List, got %s", what, rs_type_name(v));
+    rs_throw_value(rs_str(b.data ? b.data : "type error"));
+  }
+  for (i = 0; i < v.list->len; i++) {
+    RsValue x = rs_deref(v.list->items[i]);
+    if (x.tag != RS_INT) {
+      RsBuf b;
+      buf_init(&b);
+      buf_printf(&b, "%s expects Int elements, got %s", what, rs_type_name(x));
+      rs_throw_value(rs_str(b.data ? b.data : "type error"));
+    }
+    if (product) acc = (int64_t)((uint64_t)acc * (uint64_t)x.i);
+    else acc = (int64_t)((uint64_t)acc + (uint64_t)x.i);
+  }
+  return acc;
+}
+
+static int64_t rs_ext_list_edge_idx(RsValue v, const char *what, int want_min) {
+  size_t i;
+  size_t best;
+  v = rs_deref(v);
+  if (v.tag != RS_LIST) {
+    RsBuf b;
+    buf_init(&b);
+    buf_printf(&b, "%s expects a List, got %s", what, rs_type_name(v));
+    rs_throw_value(rs_str(b.data ? b.data : "type error"));
+  }
+  if (v.list->len == 0) {
+    RsBuf b;
+    buf_init(&b);
+    buf_printf(&b, "%s of empty list", what);
+    rs_throw_value(rs_str(b.data ? b.data : "empty list"));
+  }
+  best = 0;
+  for (i = 1; i < v.list->len; i++) {
+    int c = rs_compare(v.list->items[i], v.list->items[best]);
+    if (want_min ? c < 0 : c > 0) best = i;
+  }
+  return (int64_t)best;
+}
+
+static int64_t rs_ext_list_find(RsValue v, RsValue needle) {
+  size_t i;
+  v = rs_deref(v);
+  if (v.tag != RS_LIST) rs_throw("list_contains_idx expects a List");
+  for (i = 0; i < v.list->len; i++) if (rs_equal(v.list->items[i], needle)) return (int64_t)i;
+  return -1;
+}
+
+static RsValue rs_ext_dict_merge3(RsValue a, RsValue b, RsValue c) {
+  RsDict *out = rs_dict_new();
+  size_t i;
+  a = rs_ext_need_dict("dict_merge3", a);
+  b = rs_ext_need_dict("dict_merge3", b);
+  c = rs_ext_need_dict("dict_merge3", c);
+  for (i = 0; i < a.dict->len; i++) rs_dict_set(out, a.dict->items[i].key, a.dict->items[i].val);
+  for (i = 0; i < b.dict->len; i++) rs_dict_set(out, b.dict->items[i].key, b.dict->items[i].val);
+  for (i = 0; i < c.dict->len; i++) rs_dict_set(out, c.dict->items[i].key, c.dict->items[i].val);
+  return rs_dict_val(out);
+}
+
+static RsValue rs_ext_list_chunk(RsValue v, int64_t n) {
+  RsList *out;
+  size_t start;
+  v = rs_ext_need_list("list_chunk", v);
+  if (n <= 0) rs_throw("list_chunk expects a positive chunk size");
+  out = rs_list_new();
+  for (start = 0; start < v.list->len; start += (size_t)n) {
+    RsList *part = rs_list_new();
+    size_t j;
+    for (j = start; j < v.list->len && j - start < (size_t)n; j++) rs_list_push(part, v.list->items[j]);
+    rs_list_push(out, rs_list_val(part));
+  }
+  return rs_list_val(out);
+}
+
+static RsValue rs_ext_list_windows(RsValue v, int64_t n) {
+  RsList *out;
+  size_t start;
+  v = rs_ext_need_list("list_windows", v);
+  if (n <= 0) rs_throw("list_windows expects a positive window size");
+  out = rs_list_new();
+  if ((size_t)n <= v.list->len) {
+    for (start = 0; start + (size_t)n <= v.list->len; start++) {
+      RsList *win = rs_list_new();
+      int64_t j;
+      for (j = 0; j < n; j++) rs_list_push(win, v.list->items[start + (size_t)j]);
+      rs_list_push(out, rs_list_val(win));
+    }
+  }
+  return rs_list_val(out);
+}
+
+static RsValue rs_ext_list_zip3(RsValue a, RsValue b, RsValue c) {
+  RsList *out;
+  size_t j;
+  size_t lim;
+  a = rs_ext_need_list("list_zip3", a);
+  b = rs_ext_need_list("list_zip3", b);
+  c = rs_ext_need_list("list_zip3", c);
+  lim = a.list->len < b.list->len ? a.list->len : b.list->len;
+  if (c.list->len < lim) lim = c.list->len;
+  out = rs_list_new();
+  for (j = 0; j < lim; j++) {
+    RsList *triple = rs_list_new();
+    rs_list_push(triple, a.list->items[j]);
+    rs_list_push(triple, b.list->items[j]);
+    rs_list_push(triple, c.list->items[j]);
+    rs_list_push(out, rs_list_val(triple));
+  }
+  return rs_list_val(out);
+}
+
+static RsValue rs_ext_list_flatten1(RsValue v) {
+  RsList *out;
+  size_t i;
+  v = rs_ext_need_list("list_flatten1", v);
+  out = rs_list_new();
+  for (i = 0; i < v.list->len; i++) {
+    RsValue x = rs_deref(v.list->items[i]);
+    if (x.tag == RS_LIST) {
+      size_t k;
+      for (k = 0; k < x.list->len; k++) rs_list_push(out, x.list->items[k]);
+    } else {
+      rs_list_push(out, x);
+    }
+  }
+  return rs_list_val(out);
+}
+
+static RsValue rs_ext_list_sort_ints_desc(RsValue v) {
+  RsList *copy;
+  RsList *out;
+  size_t i;
+  v = rs_deref(v);
+  if (v.tag != RS_LIST) rs_throw("list_sort_ints_desc expects a List");
+  for (i = 0; i < v.list->len; i++) {
+    if (rs_deref(v.list->items[i]).tag != RS_INT) rs_throw("list_sort_ints_desc expects Int elements");
+  }
+  copy = rs_list_new();
+  for (i = 0; i < v.list->len; i++) rs_list_push(copy, v.list->items[i]);
+  qsort(copy->items, copy->len, sizeof(RsValue), rs_cmp_qsort);
+  out = rs_list_new();
+  for (i = copy->len; i > 0; i--) rs_list_push(out, copy->items[i - 1]);
+  return rs_list_val(out);
+}
+
+static RsValue rs_ext_list_uniq_by(RsValue v, RsValue fn) {
+  RsList *out;
+  RsValue *keys;
+  size_t i;
+  v = rs_deref(v);
+  fn = rs_deref(fn);
+  if (v.tag != RS_LIST) rs_throw("list_uniq_by expects a List");
+  if (fn.tag != RS_FUNC) rs_throw("list_uniq_by expects a function");
+  out = rs_list_new();
+  keys = rs_xmalloc(sizeof(RsValue) * (v.list->len ? v.list->len : 1));
+  for (i = 0; i < v.list->len; i++) {
+    RsValue key = rs_call1(fn, v.list->items[i]);
+    size_t j;
+    int seen = 0;
+    for (j = 0; j < out->len; j++) if (rs_equal(keys[j], key)) { seen = 1; break; }
+    if (!seen) {
+      keys[out->len] = key;
+      rs_list_push(out, v.list->items[i]);
+    }
+  }
+  free(keys);
+  return rs_list_val(out);
+}
+
+static RsValue rs_ext_str_from_bytes(RsValue v) {
+  RsBuf b;
+  size_t i;
+  v = rs_deref(v);
+  if (v.tag != RS_LIST) rs_throw("str_from_bytes expects a List");
+  buf_init(&b);
+  for (i = 0; i < v.list->len; i++) {
+    RsValue x = rs_deref(v.list->items[i]);
+    if (x.tag != RS_INT) rs_throw("str_from_bytes expects Int elements");
+    if (x.i < 0 || x.i > 255) rs_throw("str_from_bytes expects values in 0..255");
+    buf_putc(&b, (char)(int)x.i);
+  }
+  return rs_strn(b.data ? b.data : "", b.len);
+}
+
+static RsValue rs_bytes_from_str(RsValue v) {
+  RsList *out;
+  size_t i;
+  v = rs_ext_need_str("bytes_from_str", v);
+  out = rs_list_new();
+  for (i = 0; i < v.slen; i++) rs_list_push(out, rs_int((int64_t)(unsigned char)v.s[i]));
+  return rs_list_val(out);
+}
+
+static RsValue rs_int_to_digits(RsValue v) {
+  RsList *out;
+  RsList *rev;
+  uint64_t m;
+  size_t i;
+  v = rs_deref(v);
+  if (v.tag != RS_INT) rs_throw("int_to_digits expects an Int");
+  m = v.i < 0 ? (uint64_t)(0ULL - (uint64_t)v.i) : (uint64_t)v.i;
+  out = rs_list_new();
+  if (m == 0) {
+    rs_list_push(out, rs_int(0));
+    return rs_list_val(out);
+  }
+  while (m > 0) {
+    rs_list_push(out, rs_int((int64_t)(m % 10)));
+    m /= 10;
+  }
+  rev = rs_list_new();
+  for (i = out->len; i > 0; i--) rs_list_push(rev, out->items[i - 1]);
+  return rs_list_val(rev);
+}
+
+static RsValue rs_digits_to_int(RsValue v) {
+  int64_t acc = 0;
+  size_t i;
+  v = rs_deref(v);
+  if (v.tag != RS_LIST) rs_throw("digits_to_int expects a List");
+  for (i = 0; i < v.list->len; i++) {
+    RsValue x = rs_deref(v.list->items[i]);
+    if (x.tag != RS_INT) rs_throw("digits_to_int expects Int elements");
+    if (x.i < 0 || x.i > 9) rs_throw("digits_to_int expects digit values in 0..9");
+    acc = (int64_t)((uint64_t)acc * 10ULL + (uint64_t)x.i);
+  }
+  return rs_int(acc);
+}
+
+static RsValue rs_str_pad_num(RsValue nv, RsValue widthv) {
+  int64_t n = rs_ext_need_int("str_pad_num", nv);
+  int64_t width = rs_ext_need_int("str_pad_num", widthv);
+  int negative = n < 0;
+  uint64_t m = negative ? (uint64_t)(0ULL - (uint64_t)n) : (uint64_t)n;
+  char body[32];
+  int bi = 0;
+  int64_t total;
+  RsBuf b;
+  int64_t k;
+  if (m == 0) body[bi++] = '0';
+  while (m > 0 && bi < 30) {
+    body[bi++] = (char)('0' + (int)(m % 10));
+    m /= 10;
+  }
+  total = (int64_t)bi + (negative ? 1 : 0);
+  buf_init(&b);
+  if (negative) buf_putc(&b, '-');
+  if (width > total) {
+    for (k = 0; k < width - total; k++) buf_putc(&b, '0');
+  }
+  while (bi > 0) buf_putc(&b, body[--bi]);
+  return rs_strn(b.data ? b.data : "", b.len);
+}
 
 static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
   const char *name = (id >= 0 && rs_builtin_names[id]) ? rs_builtin_names[id] : "?";
@@ -3882,6 +4408,274 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     if (fn.tag != RS_FUNC && fn.tag != RS_NIL) rs_throw("set_alloc_hook expects a function or nil");
     rs_alloc_hook = fn;
     return rs_nil();
+  }
+  if (strcmp(name, "str_reverse") == 0) {
+    rs_require_args(name, nargs, 1);
+    return rs_ext_str_reverse(rs_ext_need_str(name, rs_arg(nargs, args, 0)));
+  }
+  if (strcmp(name, "str_repeat") == 0) {
+    RsValue sv;
+    int64_t n;
+    rs_require_args(name, nargs, 2);
+    sv = rs_ext_need_str(name, rs_arg(nargs, args, 0));
+    n = rs_ext_need_int(name, rs_arg(nargs, args, 1));
+    return rs_ext_str_repeat(sv, n);
+  }
+  if (strcmp(name, "str_pad_left") == 0 || strcmp(name, "str_pad_right") == 0) {
+    RsValue sv, chv;
+    int64_t width;
+    int left = strcmp(name, "str_pad_left") == 0;
+    if (nargs != 2 && nargs != 3) {
+      RsBuf ab;
+      buf_init(&ab);
+      buf_printf(&ab, "%s expects 2 or 3 arguments, got %d", name, nargs);
+      rs_throw_value(rs_str(ab.data ? ab.data : "arity error"));
+    }
+    sv = rs_ext_need_str(name, rs_arg(nargs, args, 0));
+    width = rs_ext_need_int(name, rs_arg(nargs, args, 1));
+    chv = nargs == 3 ? rs_deref(args[2]) : rs_nil();
+    return rs_ext_str_pad(sv, width, left, chv);
+  }
+  if (strcmp(name, "str_trim") == 0) {
+    RsValue v = rs_ext_need_str(name, rs_first_arg(nargs, args));
+    size_t n = 0;
+    char *t = rs_trim_ws(v.s, v.slen, &n);
+    RsValue out = rs_strn(t, n);
+    free(t);
+    return out;
+  }
+  if (strcmp(name, "str_trim_start") == 0) {
+    return rs_ext_str_trim_dir(rs_ext_need_str(name, rs_first_arg(nargs, args)), -1);
+  }
+  if (strcmp(name, "str_trim_end") == 0) {
+    return rs_ext_str_trim_dir(rs_ext_need_str(name, rs_first_arg(nargs, args)), 1);
+  }
+  if (strcmp(name, "str_count") == 0) {
+    RsValue sv, sub;
+    rs_require_args(name, nargs, 2);
+    sv = rs_ext_need_str(name, rs_arg(nargs, args, 0));
+    sub = rs_ext_need_str(name, rs_arg(nargs, args, 1));
+    return rs_int(rs_ext_count_sub(sv.s, sv.slen, sub.s, sub.slen));
+  }
+  if (strcmp(name, "str_starts_any") == 0 || strcmp(name, "str_ends_any") == 0) {
+    RsValue sv, pv;
+    int want_start = strcmp(name, "str_starts_any") == 0;
+    rs_require_args(name, nargs, 2);
+    sv = rs_ext_need_str(name, rs_arg(nargs, args, 0));
+    pv = rs_deref(rs_arg(nargs, args, 1));
+    return rs_bool(rs_ext_str_any_edge(sv, pv, want_start));
+  }
+  if (strcmp(name, "str_slice_chars") == 0) {
+    RsValue sv;
+    int64_t start, end, len;
+    rs_require_args(name, nargs, 3);
+    sv = rs_ext_need_str(name, rs_arg(nargs, args, 0));
+    start = rs_ext_need_int(name, rs_arg(nargs, args, 1));
+    end = rs_ext_need_int(name, rs_arg(nargs, args, 2));
+    len = (int64_t)sv.slen;
+    if (start < 0) start = 0;
+    if (start > len) start = len;
+    if (end < 0) end = 0;
+    if (end > len) end = len;
+    if (end < start) end = start;
+    return rs_strn(sv.s + start, (size_t)(end - start));
+  }
+  if (strcmp(name, "str_is_blank") == 0) {
+    RsValue v = rs_ext_need_str(name, rs_first_arg(nargs, args));
+    size_t j;
+    int blank = 1;
+    for (j = 0; j < v.slen; j++) {
+      if (!isspace((unsigned char)v.s[j])) { blank = 0; break; }
+    }
+    return rs_bool(blank);
+  }
+  if (strcmp(name, "str_title") == 0) {
+    return rs_ext_str_title(rs_ext_need_str(name, rs_first_arg(nargs, args)));
+  }
+  if (strcmp(name, "str_camel") == 0) {
+    return rs_ext_str_camel(rs_ext_need_str(name, rs_first_arg(nargs, args)));
+  }
+  if (strcmp(name, "str_snake") == 0) {
+    return rs_ext_str_delim_case(rs_ext_need_str(name, rs_first_arg(nargs, args)), '_');
+  }
+  if (strcmp(name, "str_kebab") == 0) {
+    return rs_ext_str_delim_case(rs_ext_need_str(name, rs_first_arg(nargs, args)), '-');
+  }
+  if (strcmp(name, "int_abs_diff") == 0) {
+    int64_t a, b, d;
+    rs_require_args(name, nargs, 2);
+    a = rs_ext_need_int(name, rs_arg(nargs, args, 0));
+    b = rs_ext_need_int(name, rs_arg(nargs, args, 1));
+    d = (int64_t)((uint64_t)a - (uint64_t)b);
+    return rs_int(d < 0 ? (int64_t)(0ULL - (uint64_t)d) : d);
+  }
+  if (strcmp(name, "int_sign") == 0) {
+    int64_t x = rs_ext_need_int(name, rs_first_arg(nargs, args));
+    return rs_int(x > 0 ? 1 : (x < 0 ? -1 : 0));
+  }
+  if (strcmp(name, "float_floor0") == 0) {
+    RsValue v = rs_deref(rs_first_arg(nargs, args));
+    if (v.tag == RS_INT) return v;
+    if (v.tag != RS_FLOAT) rs_throw("float_floor0 expects a Number");
+    return rs_int((int64_t)floor(v.f));
+  }
+  if (strcmp(name, "int_between") == 0) {
+    int64_t x, lo, hi;
+    rs_require_args(name, nargs, 3);
+    x = rs_ext_need_int(name, rs_arg(nargs, args, 0));
+    lo = rs_ext_need_int(name, rs_arg(nargs, args, 1));
+    hi = rs_ext_need_int(name, rs_arg(nargs, args, 2));
+    return rs_bool(x >= lo && x <= hi);
+  }
+  if (strcmp(name, "num_round_to") == 0) {
+    double x;
+    int64_t n;
+    rs_require_args(name, nargs, 2);
+    x = rs_ext_need_num(name, rs_arg(nargs, args, 0));
+    n = rs_ext_need_int(name, rs_arg(nargs, args, 1));
+    if (n < 0 || n > 17) rs_throw("num_round_to expects 0..17 decimal places");
+    return rs_ext_num_round_to(x, n);
+  }
+  if (strcmp(name, "int_log2") == 0) {
+    int64_t x = rs_ext_need_int(name, rs_first_arg(nargs, args));
+    int64_t k = 0;
+    if (x < 1) rs_throw("int_log2 expects an integer >= 1");
+    while (x > 1) { x >>= 1; k++; }
+    return rs_int(k);
+  }
+  if (strcmp(name, "int_pow10") == 0) {
+    int64_t n = rs_ext_need_int(name, rs_first_arg(nargs, args));
+    if (n < 0 || n > 18) rs_throw("int_pow10 expects an exponent in 0..18");
+    return rs_int(rs_ext_pow10_i64(n));
+  }
+  if (strcmp(name, "float_is_nan") == 0 || strcmp(name, "float_is_inf") == 0) {
+    RsValue v = rs_deref(rs_first_arg(nargs, args));
+    int nan_check = strcmp(name, "float_is_nan") == 0;
+    if (v.tag == RS_INT) return rs_bool(0);
+    if (v.tag != RS_FLOAT) {
+      RsBuf eb;
+      buf_init(&eb);
+      buf_printf(&eb, "%s expects a Number", name);
+      rs_throw_value(rs_str(eb.data ? eb.data : "type error"));
+    }
+    return rs_bool(nan_check ? isnan(v.f) : isinf(v.f));
+  }
+  if (strcmp(name, "int_gcd_list") == 0 || strcmp(name, "int_lcm_list") == 0) {
+    RsValue v = rs_deref(rs_first_arg(nargs, args));
+    int64_t acc;
+    size_t j;
+    int want_lcm = strcmp(name, "int_lcm_list") == 0;
+    if (v.tag != RS_LIST) {
+      RsBuf eb;
+      buf_init(&eb);
+      buf_printf(&eb, "%s expects a List", name);
+      rs_throw_value(rs_str(eb.data ? eb.data : "type error"));
+    }
+    acc = want_lcm ? 1 : 0;
+    for (j = 0; j < v.list->len; j++) {
+      int64_t x = rs_ext_need_int(name, v.list->items[j]);
+      if (want_lcm) {
+        if (x == 0 || acc == 0) { acc = 0; break; }
+        {
+          int64_t g = rs_ext_gcd_i64(acc, x);
+          int64_t ax = x < 0 ? -x : x;
+          acc = (int64_t)((uint64_t)(acc / g) * (uint64_t)ax);
+        }
+      } else {
+        acc = rs_ext_gcd_i64(acc, x);
+      }
+    }
+    return rs_int(acc);
+  }
+  if (strcmp(name, "list_sum_ints") == 0) {
+    return rs_int(rs_ext_list_int_fold(rs_first_arg(nargs, args), name, 0));
+  }
+  if (strcmp(name, "list_product") == 0) {
+    return rs_int(rs_ext_list_int_fold(rs_first_arg(nargs, args), name, 1));
+  }
+  if (strcmp(name, "list_min_idx") == 0) {
+    return rs_int(rs_ext_list_edge_idx(rs_first_arg(nargs, args), name, 1));
+  }
+  if (strcmp(name, "list_max_idx") == 0) {
+    return rs_int(rs_ext_list_edge_idx(rs_first_arg(nargs, args), name, 0));
+  }
+  if (strcmp(name, "list_reverse_copy") == 0) {
+    RsValue v = rs_ext_need_list(name, rs_first_arg(nargs, args));
+    RsList *out = rs_list_new();
+    int j;
+    for (j = (int)v.list->len - 1; j >= 0; j--) rs_list_push(out, v.list->items[j]);
+    return rs_list_val(out);
+  }
+  if (strcmp(name, "list_contains_idx") == 0) {
+    rs_require_args(name, nargs, 2);
+    return rs_int(rs_ext_list_find(rs_arg(nargs, args, 0), rs_deref(rs_arg(nargs, args, 1))));
+  }
+  if (strcmp(name, "dict_keys_list") == 0) {
+    RsValue v = rs_ext_need_dict(name, rs_first_arg(nargs, args));
+    RsList *out = rs_list_new();
+    size_t j;
+    for (j = 0; j < v.dict->len; j++) rs_list_push(out, v.dict->items[j].key);
+    return rs_list_val(out);
+  }
+  if (strcmp(name, "dict_values_list") == 0) {
+    RsValue v = rs_ext_need_dict(name, rs_first_arg(nargs, args));
+    RsList *out = rs_list_new();
+    size_t j;
+    for (j = 0; j < v.dict->len; j++) rs_list_push(out, v.dict->items[j].val);
+    return rs_list_val(out);
+  }
+  if (strcmp(name, "dict_has") == 0) {
+    RsValue dv, kv, found;
+    rs_require_args(name, nargs, 2);
+    dv = rs_ext_need_dict(name, rs_arg(nargs, args, 0));
+    kv = rs_deref(rs_arg(nargs, args, 1));
+    return rs_bool(rs_dict_get(dv.dict, kv, &found));
+  }
+  if (strcmp(name, "dict_merge3") == 0) {
+    rs_require_args(name, nargs, 3);
+    return rs_ext_dict_merge3(rs_arg(nargs, args, 0), rs_arg(nargs, args, 1), rs_arg(nargs, args, 2));
+  }
+  if (strcmp(name, "list_chunk") == 0) {
+    RsValue cv;
+    rs_require_args(name, nargs, 2);
+    cv = rs_arg(nargs, args, 1);
+    return rs_ext_list_chunk(rs_arg(nargs, args, 0), rs_ext_need_int(name, cv));
+  }
+  if (strcmp(name, "list_windows") == 0) {
+    RsValue cv;
+    rs_require_args(name, nargs, 2);
+    cv = rs_arg(nargs, args, 1);
+    return rs_ext_list_windows(rs_arg(nargs, args, 0), rs_ext_need_int(name, cv));
+  }
+  if (strcmp(name, "list_zip3") == 0) {
+    rs_require_args(name, nargs, 3);
+    return rs_ext_list_zip3(rs_arg(nargs, args, 0), rs_arg(nargs, args, 1), rs_arg(nargs, args, 2));
+  }
+  if (strcmp(name, "list_flatten1") == 0) {
+    return rs_ext_list_flatten1(rs_first_arg(nargs, args));
+  }
+  if (strcmp(name, "list_sort_ints_desc") == 0) {
+    return rs_ext_list_sort_ints_desc(rs_first_arg(nargs, args));
+  }
+  if (strcmp(name, "list_uniq_by") == 0) {
+    rs_require_args(name, nargs, 2);
+    return rs_ext_list_uniq_by(rs_arg(nargs, args, 0), rs_arg(nargs, args, 1));
+  }
+  if (strcmp(name, "str_from_bytes") == 0) {
+    return rs_ext_str_from_bytes(rs_first_arg(nargs, args));
+  }
+  if (strcmp(name, "bytes_from_str") == 0) {
+    return rs_bytes_from_str(rs_first_arg(nargs, args));
+  }
+  if (strcmp(name, "int_to_digits") == 0) {
+    return rs_int_to_digits(rs_first_arg(nargs, args));
+  }
+  if (strcmp(name, "digits_to_int") == 0) {
+    return rs_digits_to_int(rs_first_arg(nargs, args));
+  }
+  if (strcmp(name, "str_pad_num") == 0) {
+    rs_require_args(name, nargs, 2);
+    return rs_str_pad_num(rs_arg(nargs, args, 0), rs_arg(nargs, args, 1));
   }
     buf_puts(&b, "unknown builtin ");
     buf_puts(&b, name);

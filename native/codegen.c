@@ -532,6 +532,7 @@ static const char *builtin_names_table[] = {
   "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map",
   "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture",
   "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">=",
+  "read_bytes", "write_bytes", "file_size", "file_delete", "dir_list", "io_read_byte", "io_write_byte", "ord", "chr",
   "region_new", "region_alloc", "region_free", "region_bytes",
   "strbuf_new", "strbuf_push", "strbuf_str", "strbuf_len",
   "arr_new", "arr_push", "arr_get", "arr_set", "arr_len", "arr_pop", "arr_to_list", "arr_from_list",
@@ -539,7 +540,15 @@ static const char *builtin_names_table[] = {
   "ffi_lib", "ffi_sym", "ffi_call", "ffi_close",
   "mem_stats", "set_alloc_hook",
   "&", "^", ">>", "bnot", "items", "slice", "sprintf", "int_of_base", "to_s_base",
-  "read_bytes", "write_bytes", "file_size", "file_delete", "dir_list", "io_read_byte", "io_write_byte", "ord", "chr", NULL
+  "str_reverse", "str_repeat", "str_pad_left", "str_pad_right", "str_trim",
+  "str_trim_start", "str_trim_end", "str_count", "str_starts_any", "str_ends_any",
+  "str_slice_chars", "str_is_blank", "str_title", "str_camel", "str_snake", "str_kebab",
+  "int_abs_diff", "int_sign", "float_floor0", "int_between", "num_round_to",
+  "int_log2", "int_pow10", "float_is_nan", "float_is_inf", "int_gcd_list", "int_lcm_list",
+  "list_sum_ints", "list_product", "list_min_idx", "list_max_idx", "list_reverse_copy",
+  "list_contains_idx", "dict_keys_list", "dict_values_list", "dict_has", "dict_merge3",
+  "list_chunk", "list_windows", "list_zip3", "list_flatten1", "list_sort_ints_desc", "list_uniq_by",
+  "str_from_bytes", "bytes_from_str", "int_to_digits", "digits_to_int", "str_pad_num", NULL
 };
 
 static int is_builtin_name(const char *name) {
@@ -1197,6 +1206,266 @@ static void gen_case(GenCtx *ctx, Node *e, const char *target) {
   }
 }
 
+static const char *builtin_ho_partial_names[] = {
+  "map", "filter", "select", "reject", "reduce", "foldl", "each", "sort_by",
+  "group_by", "flat_map", "partition", "zip_with", "any", "all", "min_by",
+  "max_by", "each_with_index", NULL
+};
+
+static int is_ho_partial_builtin(const char *name) {
+  int i;
+  for (i = 0; builtin_ho_partial_names[i]; i++) if (strcmp(builtin_ho_partial_names[i], name) == 0) return 1;
+  return 0;
+}
+
+static int node_is_int_lit(Node *e, int64_t *out) {
+  if (e && e->kind == EX_INT) { *out = e->ival; return 1; }
+  return 0;
+}
+
+static void gen_emit_int_lit(GenCtx *ctx, const char *target, int64_t v) {
+  if (v == INT64_MIN) {
+    gen_printf(ctx, "%s = rs_int((int64_t)0x8000000000000000ULL);\n", target);
+    return;
+  }
+  gen_printf(ctx, "%s = rs_int((int64_t)%lldLL);\n", target, (long long)v);
+}
+
+static int gen_fold_int_arith(GenCtx *ctx, Node *e, const char *target) {
+  const char *op = e->text ? e->text : "";
+  int64_t x, y;
+  if (e->nkids < 2) return 0;
+  if (!node_is_int_lit(e->kids[0], &x) || !node_is_int_lit(e->kids[1], &y)) return 0;
+  if (strcmp(op, "+") == 0) { gen_emit_int_lit(ctx, target, (int64_t)((uint64_t)x + (uint64_t)y)); return 1; }
+  if (strcmp(op, "-") == 0) { gen_emit_int_lit(ctx, target, (int64_t)((uint64_t)x - (uint64_t)y)); return 1; }
+  if (strcmp(op, "*") == 0) { gen_emit_int_lit(ctx, target, (int64_t)((uint64_t)x * (uint64_t)y)); return 1; }
+  if (y == 0) return 0;
+  if (x == INT64_MIN && y == -1) return 0;
+  if (strcmp(op, "/") == 0) {
+    int64_t q = x / y;
+    int64_t r = x % y;
+    if (r != 0 && ((r < 0) != (y < 0))) q -= 1;
+    gen_emit_int_lit(ctx, target, q);
+    return 1;
+  }
+  if (strcmp(op, "%") == 0) {
+    int64_t r = x % y;
+    if (r != 0 && ((r < 0) != (y < 0))) r += y;
+    gen_emit_int_lit(ctx, target, r);
+    return 1;
+  }
+  if (strcmp(op, "**") == 0) {
+    uint64_t result = 1;
+    uint64_t base = (uint64_t)x;
+    int64_t ev = y;
+    if (ev < 0) return 0;
+    while (ev > 0) {
+      if (ev & 1) result *= base;
+      base *= base;
+      ev >>= 1;
+    }
+    gen_emit_int_lit(ctx, target, (int64_t)result);
+    return 1;
+  }
+  return 0;
+}
+
+static int gen_fold_str_concat(GenCtx *ctx, Node *e, const char *target) {
+  const char *op = e->text ? e->text : "";
+  StrBuf joined;
+  if (e->nkids < 2) return 0;
+  if (strcmp(op, "+") != 0 && strcmp(op, "++") != 0) return 0;
+  if (e->kids[0]->kind != EX_STR || e->kids[1]->kind != EX_STR) return 0;
+  sb_init(&joined);
+  sb_puts(&joined, e->kids[0]->text ? e->kids[0]->text : "");
+  sb_puts(&joined, e->kids[1]->text ? e->kids[1]->text : "");
+  gen_printf(ctx, "%s = rs_str(", target);
+  gen_c_string_literal(ctx->out, joined.data ? joined.data : "");
+  gen_printf(ctx, ");\n");
+  free(joined.data);
+  return 1;
+}
+
+typedef struct {
+  int kind;
+  int64_t i;
+  double f;
+  int b;
+  const char *s;
+  size_t slen;
+} LitScalar;
+
+static int node_lit_scalar(Node *e, LitScalar *out) {
+  if (!e) return 0;
+  switch (e->kind) {
+    case EX_INT: out->kind = 0; out->i = e->ival; return 1;
+    case EX_FLOAT: out->kind = 1; out->f = e->fval; return 1;
+    case EX_BOOL: out->kind = 2; out->b = e->bval; return 1;
+    case EX_NIL: out->kind = 3; return 1;
+    case EX_STR: out->kind = 4; out->s = e->text ? e->text : ""; out->slen = strlen(out->s); return 1;
+    case EX_SYM: out->kind = 5; out->s = e->text ? e->text : ""; out->slen = strlen(out->s); return 1;
+    default: return 0;
+  }
+}
+
+static const char *lit_type_name(const LitScalar *l) {
+  switch (l->kind) {
+    case 0: return "Int";
+    case 1: return "Float";
+    case 2: return "Bool";
+    case 3: return "Nil";
+    case 4: return "String";
+    default: return "Symbol";
+  }
+}
+
+static int lit_is_num(const LitScalar *l) { return l->kind == 0 || l->kind == 1; }
+static int lit_is_str(const LitScalar *l) { return l->kind == 4 || l->kind == 5; }
+
+static double lit_as_double(const LitScalar *l) {
+  return l->kind == 0 ? (double)l->i : l->f;
+}
+
+static int lit_equal(const LitScalar *a, const LitScalar *b) {
+  if (lit_is_num(a) && lit_is_num(b)) return lit_as_double(a) == lit_as_double(b);
+  if (lit_is_str(a) && lit_is_str(b))
+    return a->slen == b->slen && memcmp(a->s, b->s, a->slen) == 0;
+  if (a->kind != b->kind) return 0;
+  if (a->kind == 2) return a->b == b->b;
+  if (a->kind == 3) return 1;
+  return 0;
+}
+
+static int lit_compare(const LitScalar *a, const LitScalar *b) {
+  int c;
+  if (lit_is_num(a) && lit_is_num(b)) {
+    double x = lit_as_double(a), y = lit_as_double(b);
+    return x < y ? -1 : (x > y ? 1 : 0);
+  }
+  if (lit_is_str(a) && lit_is_str(b)) {
+    size_t n = a->slen < b->slen ? a->slen : b->slen;
+    c = memcmp(a->s, b->s, n);
+    if (c) return c < 0 ? -1 : 1;
+    return a->slen < b->slen ? -1 : (a->slen > b->slen ? 1 : 0);
+  }
+  if (a->kind == 2 && b->kind == 2) return a->b < b->b ? -1 : (a->b > b->b ? 1 : 0);
+  c = strcmp(lit_type_name(a), lit_type_name(b));
+  return c < 0 ? -1 : (c > 0 ? 1 : 0);
+}
+
+static int gen_fold_compare(GenCtx *ctx, Node *e, const char *target) {
+  const char *op = e->text ? e->text : "";
+  LitScalar a, b;
+  int eq;
+  int cmp;
+  if (e->nkids < 2) return 0;
+  if (!node_lit_scalar(e->kids[0], &a) || !node_lit_scalar(e->kids[1], &b)) return 0;
+  if (strcmp(op, "==") == 0) {
+    eq = lit_equal(&a, &b);
+    gen_printf(ctx, "%s = rs_bool(%d);\n", target, eq);
+    return 1;
+  }
+  if (strcmp(op, "!=") == 0) {
+    eq = lit_equal(&a, &b);
+    gen_printf(ctx, "%s = rs_bool(%d);\n", target, !eq);
+    return 1;
+  }
+  cmp = lit_compare(&a, &b);
+  if (strcmp(op, "<") == 0) { gen_printf(ctx, "%s = rs_bool(%d);\n", target, cmp < 0); return 1; }
+  if (strcmp(op, ">") == 0) { gen_printf(ctx, "%s = rs_bool(%d);\n", target, cmp > 0); return 1; }
+  if (strcmp(op, "<=") == 0) { gen_printf(ctx, "%s = rs_bool(%d);\n", target, cmp <= 0); return 1; }
+  if (strcmp(op, ">=") == 0) { gen_printf(ctx, "%s = rs_bool(%d);\n", target, cmp >= 0); return 1; }
+  return 0;
+}
+
+static int gen_fold_builtin_call(GenCtx *ctx, const char *name, int nargs, Node **args, const char *target) {
+  if (nargs != 1) return 0;
+  {
+    Node *a = args[0];
+    if (!a) return 0;
+    if (strcmp(name, "type_of") == 0 || strcmp(name, "type") == 0 || strcmp(name, "class_of") == 0) {
+      const char *tn = NULL;
+      if (a->kind == EX_INT) tn = "Int";
+      else if (a->kind == EX_FLOAT) tn = "Float";
+      else if (a->kind == EX_BOOL) tn = "Bool";
+      else if (a->kind == EX_STR) tn = "String";
+      else if (a->kind == EX_SYM) tn = "Symbol";
+      else if (a->kind == EX_NIL) tn = "Nil";
+      if (!tn) return 0;
+      gen_printf(ctx, "%s = rs_str(\"%s\");\n", target, tn);
+      return 1;
+    }
+    if (strcmp(name, "is_nil") == 0) {
+      if (a->kind == EX_NIL) { gen_printf(ctx, "%s = rs_bool(1);\n", target); return 1; }
+      if (a->kind == EX_INT || a->kind == EX_FLOAT || a->kind == EX_BOOL ||
+          a->kind == EX_STR || a->kind == EX_SYM) {
+        gen_printf(ctx, "%s = rs_bool(0);\n", target);
+        return 1;
+      }
+      return 0;
+    }
+    if (strcmp(name, "length") == 0 || strcmp(name, "len") == 0) {
+      if (a->kind != EX_STR) return 0;
+      gen_printf(ctx, "%s = rs_int((int64_t)%zu);\n", target, strlen(a->text ? a->text : ""));
+      return 1;
+    }
+    if (strcmp(name, "abs") == 0) {
+      int64_t v;
+      if (a->kind != EX_INT) return 0;
+      v = a->ival;
+      gen_emit_int_lit(ctx, target, v < 0 ? (int64_t)(0ULL - (uint64_t)v) : v);
+      return 1;
+    }
+    if (strcmp(name, "int_sign") == 0) {
+      int64_t v;
+      if (a->kind != EX_INT) return 0;
+      v = a->ival;
+      gen_emit_int_lit(ctx, target, v > 0 ? 1 : (v < 0 ? -1 : 0));
+      return 1;
+    }
+    if (strcmp(name, "str_reverse") == 0) {
+      const char *s;
+      size_t n;
+      size_t i;
+      StrBuf rev;
+      if (a->kind != EX_STR) return 0;
+      s = a->text ? a->text : "";
+      n = strlen(s);
+      sb_init(&rev);
+      for (i = n; i > 0; i--) sb_putc(&rev, s[i - 1]);
+      gen_printf(ctx, "%s = rs_str(", target);
+      gen_c_string_literal(ctx->out, rev.data ? rev.data : "");
+      gen_printf(ctx, ");\n");
+      free(rev.data);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int gen_fold_list_concat(GenCtx *ctx, Node *e, const char *target) {
+  const char *op = e->text ? e->text : "";
+  char *lname;
+  int i;
+  if (e->nkids < 2) return 0;
+  if (strcmp(op, "++") != 0) return 0;
+  if (e->kids[0]->kind != EX_LIST || e->kids[1]->kind != EX_LIST) return 0;
+  lname = new_temp_name(ctx, "listp");
+  gen_printf(ctx, "RsList *%s = rs_list_new();\n", lname);
+  for (i = 0; i < 2; i++) {
+    Node *src = e->kids[i];
+    int j;
+    for (j = 0; j < src->nkids; j++) {
+      char *tmp = new_temp_name(ctx, "item");
+      gen_printf(ctx, "RsValue %s = rs_nil();\n", tmp);
+      gen_expr(ctx, src->kids[j], tmp);
+      gen_printf(ctx, "rs_list_push(%s, %s);\n", lname, tmp);
+    }
+  }
+  gen_printf(ctx, "%s = rs_list_val(%s);\n", target, lname);
+  return 1;
+}
+
 static void gen_call(GenCtx *ctx, Node *call, const char *target) {
   int nargs = call->nkids - 1;
   char *callee = new_temp_name(ctx, "callee");
@@ -1204,6 +1473,36 @@ static void gen_call(GenCtx *ctx, Node *call, const char *target) {
   char *args_expr;
   StrBuf arr;
   int i;
+  if (call->nkids > 0 && call->kids[0]->kind == EX_VAR) {
+    VarInfo binfo;
+    if (resolve_var(ctx, call->kids[0]->text, &binfo) && binfo.kind == VAR_BUILTIN &&
+        !(is_ho_partial_builtin(binfo.name) && nargs == 1)) {
+      if (gen_fold_builtin_call(ctx, binfo.name, nargs, call->kids + 1, target)) {
+        free(arg_temps);
+        return;
+      }
+      for (i = 0; i < nargs; i++) {
+        arg_temps[i] = new_temp_name(ctx, "arg");
+        gen_printf(ctx, "RsValue %s = rs_nil();\n", arg_temps[i]);
+        gen_expr(ctx, call->kids[i + 1], arg_temps[i]);
+      }
+      sb_init(&arr);
+      if (nargs == 0) sb_puts(&arr, "NULL");
+      else {
+        sb_printf(&arr, "(RsValue[]){");
+        for (i = 0; i < nargs; i++) {
+          if (i) sb_puts(&arr, ", ");
+          sb_puts(&arr, arg_temps[i]);
+        }
+        sb_puts(&arr, "}");
+      }
+      args_expr = arr.data ? arr.data : gstrdup("NULL");
+      gen_printf(ctx, "%s = rs_builtin_by_name(\"%s\", %d, %s);\n", target, binfo.name, nargs, args_expr);
+      free(args_expr);
+      free(arg_temps);
+      return;
+    }
+  }
   gen_printf(ctx, "RsValue %s = rs_nil();\n", callee);
   gen_expr(ctx, call->kids[0], callee);
   for (i = 0; i < nargs; i++) {
@@ -1274,7 +1573,7 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
   switch (e->kind) {
     case EX_EMPTY: case EX_NIL:
       gen_printf(ctx, "%s = rs_nil();\n", target); return;
-    case EX_INT: gen_printf(ctx, "%s = rs_int((int64_t)%lldLL);\n", target, (long long)e->ival); return;
+    case EX_INT: gen_emit_int_lit(ctx, target, e->ival); return;
     case EX_FLOAT: gen_printf(ctx, "%s = rs_float(strtod(\"%.17g\", NULL));\n", target, e->fval); return;
     case EX_BOOL: gen_printf(ctx, "%s = rs_bool(%d);\n", target, e->bval); return;
     case EX_STR: {
@@ -1516,6 +1815,11 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
     }
     case EX_NEG: {
       char *tmp = new_temp_name(ctx, "neg");
+      if (e->kids[0] && e->kids[0]->kind == EX_INT) {
+        int64_t v = e->kids[0]->ival;
+        gen_emit_int_lit(ctx, target, (int64_t)(0ULL - (uint64_t)v));
+        return;
+      }
       gen_printf(ctx, "RsValue %s = rs_nil();\n", tmp);
       gen_expr(ctx, e->kids[0], tmp);
       gen_printf(ctx, "%s = rs_builtin_by_name(\"-\", 1, (RsValue[]){%s});\n", target, tmp);
@@ -1523,6 +1827,10 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
     }
     case EX_NOT: {
       char *tmp = new_temp_name(ctx, "notv");
+      if (e->kids[0] && e->kids[0]->kind == EX_BOOL) {
+        gen_printf(ctx, "%s = rs_bool(%d);\n", target, !e->kids[0]->bval);
+        return;
+      }
       gen_printf(ctx, "RsValue %s = rs_nil();\n", tmp);
       gen_expr(ctx, e->kids[0], tmp);
       gen_printf(ctx, "%s = rs_bool(!rs_truthy(%s));\n", target, tmp);
@@ -1678,6 +1986,10 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
         char *lt = new_temp_name(ctx, "lhs");
         char *rt = new_temp_name(ctx, "rhs");
         const char *op = e->text ? e->text : "+";
+        if (gen_fold_int_arith(ctx, e, target)) return;
+        if (gen_fold_str_concat(ctx, e, target)) return;
+        if (gen_fold_compare(ctx, e, target)) return;
+        if (gen_fold_list_concat(ctx, e, target)) return;
         if (strcmp(op, "?:") == 0) {
           gen_printf(ctx, "RsValue %s = rs_nil();\n", lt);
           gen_expr(ctx, e->kids[0], lt);
@@ -2020,15 +2332,17 @@ char *generate_c(Program *program) {
     sb_printf(&tailbuf, "int rs_code_count = %d;\n", gen_fn_count);
     sb_printf(&tailbuf,
       "int main(int argc, char **argv) {\n"
-      "  rs_globals_count = %d;\n"
-      "  rs_globals = rs_xmalloc(sizeof(RsValue) * %d);\n"
-      "  for (int gi = 0; gi < %d; gi++) rs_globals[gi] = rs_nil();\n"
+      "  const int rs_n_globals = %d;\n"
+      "  rs_globals_count = rs_n_globals;\n"
+      "  rs_globals = rs_xmalloc(sizeof(RsValue) * (rs_n_globals > 0 ? (size_t)rs_n_globals : 1));\n"
+      "  for (int gi = 0; gi < rs_n_globals; gi++) rs_globals[gi] = rs_nil();\n"
       "  rs_init_globals(argc, argv);\n"
       "  rs_globals[0] = rs_args_list;\n"
-      "  { RsValue main_fn = rs_make_func(%d, NULL, 0); rs_call(main_fn, 0, NULL); }\n"
+      "  RsValue rs_main_fn = rs_make_func(%d, NULL, 0);\n"
+      "  rs_call(rs_main_fn, 0, NULL);\n"
       "  return 0;\n"
       "}\n",
-      gen_global_count, gen_global_count, gen_global_count, main_id);
+      gen_global_count, main_id);
     total = (size_t)native_runtime_c_len + user.len + tailbuf.len + 1;
     result = gmalloc(total + 1);
     memcpy(result, native_runtime_c, native_runtime_c_len);

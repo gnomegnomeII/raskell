@@ -1,0 +1,89 @@
+olleh
+
+ababab
+
+007
+7....
+toolong
+hi
+ab 
+ ab
+2
+0
+true
+false
+cde
+
+true
+false
+Hello World
+Don't Stop
+helloWorldFooBar
+
+hello_world
+foo_bar_baz
+foo-bar-baz
+7
+7
+1
+-1
+0
+3
+-3
+4
+true
+false
+3.14
+3.0
+-3.0
+0
+10
+1
+1000000000
+true
+false
+true
+false
+6
+0
+12
+1
+10
+0
+24
+1
+1
+0
+[3, 2, 1]
+[]
+1
+-1
+[:x, :y]
+[1, 2]
+true
+false
+{:a=>9, :b=>2, :c=>3}
+[[1, 2], [3, 4], [5]]
+[]
+[[1, 2], [2, 3], [3, 4]]
+[]
+[[1, 4, 6], [2, 5, 7]]
+[1, 2, 3, 4, 5, [6]]
+[5, 4, 3, 1, 1]
+[1, 2, 3]
+Hi!
+
+[72, 105, 33]
+[]
+[1, 2, 0, 7]
+[0]
+[9, 5]
+1207
+0
+00042
+-00042
+123456
+str_repeat expects a String, got Int
+int_log2 expects an integer >= 1
+list_sum_ints expects Int elements, got String
+str_from_bytes expects values in 0..255

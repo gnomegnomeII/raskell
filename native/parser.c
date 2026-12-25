@@ -1,7 +1,10 @@
 #include "raskell.h"
 
+extern const char *lex_source_text(void);
+
 static TokenList *cur_tokens;
 static int cur_pos;
+static const char *cur_source;
 
 static void *pmalloc(size_t n) {
   void *p = malloc(n ? n : 1);
@@ -29,10 +32,76 @@ static char *pstrndup(const char *s, size_t n) {
   return copy;
 }
 
+static const char *parser_line_slice(int line_no, const char **end_out) {
+  const char *src = cur_source;
+  const char *line_start;
+  const char *line_end;
+  size_t i;
+  if (!src || line_no < 1) return NULL;
+  line_start = src;
+  for (i = 0; i < (size_t)(line_no - 1); i++) {
+    const char *nl = strchr(line_start, '\n');
+    if (!nl) return NULL;
+    line_start = nl + 1;
+  }
+  line_end = line_start;
+  while (*line_end && *line_end != '\n' && *line_end != '\r') line_end++;
+  *end_out = line_end;
+  return line_start;
+}
+
+static void parser_show_caret(Token *t) {
+  const char *line_start;
+  const char *line_end;
+  size_t line_len;
+  size_t caret;
+  size_t i;
+  int line_no;
+  if (!t) return;
+  line_no = t->line;
+  if (line_no < 1) return;
+  line_start = parser_line_slice(line_no, &line_end);
+  if (!line_start) return;
+  line_len = (size_t)(line_end - line_start);
+  if (line_len == 0 && t->kind == TK_EOF) {
+    int back;
+    for (back = 1; back <= 10 && line_no - back >= 1; back++) {
+      const char *alt_start = parser_line_slice(line_no - back, &line_end);
+      if (!alt_start) break;
+      if (line_end > alt_start) { line_start = alt_start; line_no -= back; break; }
+    }
+    if (line_end <= line_start) return;
+    line_len = (size_t)(line_end - line_start);
+  }
+  if (line_len == 0) return;
+  caret = t->col > 0 ? (size_t)(t->col - 1) : 0;
+  if (caret >= line_len) caret = line_len - 1;
+  fprintf(stderr, "  | ");
+  for (i = 0; i < line_len; i++) fputc((int)(unsigned char)line_start[i], stderr);
+  fputc('\n', stderr);
+  fprintf(stderr, "  | ");
+  for (i = 0; i < caret; i++) fputc(' ', stderr);
+  fputc('^', stderr);
+  fputc('\n', stderr);
+}
+
+static int ident_is_keyword(const char *s);
+
+static void parser_fail_at(Token *t, const char *message) {
+  if (t && t->text && t->kind != TK_NEWLINE && t->kind != TK_EOF)
+    fprintf(stderr, "line %d: %s near '%s'\n", t->line, message, t->text);
+  else
+    fprintf(stderr, "line %d: %s\n", t ? t->line : 0, message);
+  parser_show_caret(t);
+  if (t && t->text && (t->kind == TK_IDENT || t->kind == TK_TYPE) &&
+      strncmp(message, "expected", 8) == 0 && ident_is_keyword(t->text))
+    fprintf(stderr, "note: '%s' is a reserved keyword\n", t->text);
+  exit(1);
+}
+
 void parser_fail(const char *message) {
   Token *t = &cur_tokens->items[cur_pos < cur_tokens->len ? cur_pos : cur_tokens->len - 1];
-  fprintf(stderr, "line %d: %s\n", t->line, message);
-  exit(1);
+  parser_fail_at(t, message);
 }
 
 Node *node_new(ExprKind kind) {
@@ -182,22 +251,25 @@ static int eat_punct(char c) {
 
 static void expect_op(const char *s) {
   if (!eat_op(s)) {
-    fprintf(stderr, "line %d: expected '%s'\n", peek()->line, s);
-    exit(1);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "expected '%s'", s);
+    parser_fail_at(peek(), msg);
   }
 }
 
 static void expect_punct(char c) {
   if (!eat_punct(c)) {
-    fprintf(stderr, "line %d: expected '%c'\n", peek()->line, c);
-    exit(1);
+    char msg[32];
+    snprintf(msg, sizeof(msg), "expected '%c'", c);
+    parser_fail_at(peek(), msg);
   }
 }
 
 static void expect_ident(const char *s) {
   if (!eat_ident(s)) {
-    fprintf(stderr, "line %d: expected '%s'\n", peek()->line, s);
-    exit(1);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "expected '%s'", s);
+    parser_fail_at(peek(), msg);
   }
 }
 
@@ -2207,15 +2279,18 @@ static Node *parse_app(int cmd) {
 static Node *parse_interp_source(const char *source) {
   TokenList *outer_tokens = cur_tokens;
   int saved_pos = cur_pos;
+  const char *saved_source = cur_source;
   TokenList *inner = pmalloc(sizeof(TokenList));
   *inner = lex_source(source);
   cur_tokens = inner;
   cur_pos = 0;
+  cur_source = lex_source_text();
   skip_seps();
   Node *e = parse_expr();
   skip_seps();
   cur_tokens = outer_tokens;
   cur_pos = saved_pos;
+  cur_source = saved_source;
   return e;
 }
 
@@ -2705,6 +2780,7 @@ static TopDecl parse_top_decl(void) {
 Program parse_program(TokenList *tokens) {
   cur_tokens = tokens;
   cur_pos = 0;
+  cur_source = lex_source_text();
   Program prog;
   memset(&prog, 0, sizeof(prog));
   skip_seps();

@@ -1,10 +1,15 @@
 #include "raskell.h"
 
 static const char *scan_ptr;
+static const char *scan_source;
 static int scan_line;
 static int scan_col;
 static int scan_space;
 static int scan_at_start;
+
+const char *lex_source_text(void) {
+  return scan_source;
+}
 
 static void *xmalloc(size_t n) {
   void *p = malloc(n ? n : 1);
@@ -78,7 +83,7 @@ static const char *skip_quoted_raw(const char *p, int quote) {
     if (*p == quote) return p + 1;
     p++;
   }
-  fprintf(stderr, "line %d: unterminated string\n", scan_line);
+  fprintf(stderr, "line %d, column %d: unterminated string\n", scan_line, scan_col);
   exit(1);
 }
 
@@ -94,7 +99,7 @@ static const char *scan_interp(const char *p, const char **end_out) {
     }
     p++;
   }
-  fprintf(stderr, "line %d: unterminated interpolation\n", scan_line);
+  fprintf(stderr, "line %d, column %d: unterminated interpolation\n", scan_line, scan_col);
   exit(1);
 }
 
@@ -256,7 +261,7 @@ static void lex_string(int quote) {
     advance_one();
   }
   if (!closed) {
-    fprintf(stderr, "line %d: unterminated string\n", start_line);
+    fprintf(stderr, "line %d: unterminated string (opened at column %d)\n", start_line, start_col);
     exit(1);
   }
   if (buf.data) {
@@ -342,7 +347,7 @@ static void lex_one(void) {
     advance_one();
     const char *start = scan_ptr;
     while (*scan_ptr && *scan_ptr != '`') advance_one();
-    if (!*scan_ptr) { fprintf(stderr, "line %d: unterminated backtick operator\n", tok.line); exit(1); }
+    if (!*scan_ptr) { fprintf(stderr, "line %d, column %d: unterminated backtick operator\n", tok.line, tok.col); exit(1); }
     size_t n = scan_ptr - start;
     char *name = xstrndup(start, n);
     size_t total = n + 3;
@@ -394,7 +399,7 @@ static void lex_one(void) {
     push_token(&tok);
     return;
   }
-  fprintf(stderr, "line %d: unexpected character '%c'\n", scan_line, c);
+  fprintf(stderr, "line %d, column %d: unexpected character '%c'\n", scan_line, scan_col, c);
   exit(1);
 }
 
@@ -403,6 +408,7 @@ TokenList lex_source(const char *source) {
   memset(&tokens_out, 0, sizeof(tokens_out));
   active_tokens = &tokens_out;
   scan_ptr = source;
+  scan_source = source;
   scan_line = 1;
   scan_col = 1;
   scan_space = 0;
@@ -428,7 +434,7 @@ TokenList lex_source(const char *source) {
     if (scan_at_start && starts_with(scan_ptr, "=begin")) {
       const char *p = scan_ptr;
       while (*p && !(p[0] == '\n' && starts_with(p + 1, "=end"))) p++;
-      if (!*p) { fprintf(stderr, "line %d: unterminated =begin block\n", scan_line); exit(1); }
+      if (!*p) { fprintf(stderr, "line %d, column %d: unterminated =begin block\n", scan_line, scan_col); exit(1); }
       scan_ptr = p + 4;
       scan_at_start = 0;
       continue;
