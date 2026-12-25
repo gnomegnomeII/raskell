@@ -6,6 +6,7 @@ import Optimize.Algebraic (algebraicPass)
 import Optimize.Peephole (peepholePass)
 import Optimize.Strength (strengthPass)
 import Optimize.Lambda (lambdaPass)
+import Optimize.CSE (csePass)
 import Data.List (foldl', nub)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
@@ -34,6 +35,7 @@ allPasses =
   , ("strength", strengthPass)
   , ("peephole", peepholePass)
   , ("copyprop", copyPropagate)
+  , ("cse", csePass)
   , ("deadloads", eliminateDeadLoads)
   , ("lambda", lambdaPass)
   , ("jumpthreads", jumpThreads)

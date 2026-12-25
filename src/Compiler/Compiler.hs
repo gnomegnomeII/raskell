@@ -3,8 +3,12 @@ module Compiler.Compiler where
 import AST.AST
 import VM.VM
 import Optimize.Optimize (optimizeInstrs)
+import Optimize.Verify (verifyDetailed, verifyLabelRefs)
+import Optimize.LICM (licmPass)
 import Control.Monad.Trans.State (StateT, get, gets, modify, runStateT)
 import Control.Monad.Trans (lift)
+import System.Environment (lookupEnv)
+import System.IO.Unsafe (unsafePerformIO)
 import qualified Data.Map as Map
 import Data.Map (Map)
 import Data.Set (Set)
@@ -12,6 +16,10 @@ import qualified Data.Set as Set
 import Data.List (nub, sortBy)
 import Data.Int (Int64)
 import qualified Data.Array as Array
+
+licmEnabled :: Bool
+licmEnabled = unsafePerformIO (fmap (maybe False (/= "0")) (lookupEnv "RASK_LICM"))
+{-# NOINLINE licmEnabled #-}
 
 data VarRef
   = VLocal Int Bool
@@ -243,8 +251,19 @@ harvestCode idx name arity ncap = do
   instrsRev <- gets csInstrsRev
   nlocals <- gets csNextSlot
   let instrs = reverse instrsRev
-      resolved = resolveInstrs (optimizeInstrs instrs)
-      arr = Array.listArray (0, max (-1) (length resolved - 1)) resolved
+      optSyms = optimizeInstrs instrs
+      baseResolved = resolveInstrs instrs
+      resolved
+        | not (null (verifyLabelRefs optSyms)) = baseResolved
+        | otherwise = resolveInstrs optSyms
+      licmed
+        | licmEnabled = licmPass resolved
+        | otherwise = resolved
+      final
+        | null (verifyDetailed licmed) = licmed
+        | null (verifyDetailed resolved) = resolved
+        | otherwise = baseResolved
+      arr = Array.listArray (0, max (-1) (length final - 1)) final
       code = Code name arity arr (max nlocals arity) ncap
   modify (\ st -> st { csCodes = Map.insert idx code (csCodes st) })
 
