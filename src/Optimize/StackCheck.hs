@@ -1,4 +1,4 @@
-module Optimize.StackCheck (stackCheckPass, checkStackBalance) where
+module Optimize.StackCheck (stackCheckPass, checkStackBalance, effPop, effPush) where
 
 import VM.VM
 import Data.Int (Int64)
@@ -128,8 +128,8 @@ effPush i = case i of
   ILength -> 1
   IReverseList -> 1
   IToS -> 1
-  IWrite _ -> 0
-  IWrite0 _ -> 0
+  IWrite _ -> 1
+  IWrite0 _ -> 1
   IMethod _ _ -> 1
   IRange _ -> 1
   IBoxLocal _ -> 0

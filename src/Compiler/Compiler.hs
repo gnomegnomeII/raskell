@@ -5,10 +5,13 @@ import VM.VM
 import Optimize.Optimize (optimizeInstrs)
 import Optimize.Verify (verifyDetailed, verifyLabelRefs)
 import Optimize.LICM (licmPass)
+import Optimize.Lambda (lambdaInlinePass)
 import Control.Monad.Trans.State (StateT, get, gets, modify, runStateT)
 import Control.Monad.Trans (lift)
 import System.Environment (lookupEnv)
+import System.IO (hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
+import Control.Monad (when)
 import qualified Data.Map as Map
 import Data.Map (Map)
 import Data.Set (Set)
@@ -18,8 +21,16 @@ import Data.Int (Int64)
 import qualified Data.Array as Array
 
 licmEnabled :: Bool
-licmEnabled = unsafePerformIO (fmap (maybe False (/= "0")) (lookupEnv "RASK_LICM"))
+licmEnabled = unsafePerformIO (fmap (maybe True (/= "0")) (lookupEnv "RASK_LICM"))
 {-# NOINLINE licmEnabled #-}
+
+licmTraceOn :: Bool
+licmTraceOn = unsafePerformIO (fmap (maybe False (== "debug")) (lookupEnv "RASK_LICM"))
+{-# NOINLINE licmTraceOn #-}
+
+compileTraceOn :: Bool
+compileTraceOn = unsafePerformIO (fmap (maybe False (/= "0")) (lookupEnv "RASK_TRACE"))
+{-# NOINLINE compileTraceOn #-}
 
 data VarRef
   = VLocal Int Bool
@@ -250,22 +261,31 @@ harvestCode :: Int -> String -> Int -> Int -> CompM ()
 harvestCode idx name arity ncap = do
   instrsRev <- gets csInstrsRev
   nlocals <- gets csNextSlot
+  codesMap <- gets csCodes
   let instrs = reverse instrsRev
       optSyms = optimizeInstrs instrs
+      (inlSyms, inlSlots) = lambdaInlinePass codesMap nlocals optSyms
       baseResolved = resolveInstrs instrs
       resolved
-        | not (null (verifyLabelRefs optSyms)) = baseResolved
-        | otherwise = resolveInstrs optSyms
-      licmed
+        | not (null (verifyLabelRefs inlSyms)) = baseResolved
+        | otherwise = resolveInstrs inlSyms
+  let licmed
+        | licmEnabled && licmTraceOn = traceLicm name (licmPass resolved)
         | licmEnabled = licmPass resolved
         | otherwise = resolved
       final
-        | null (verifyDetailed licmed) = licmed
-        | null (verifyDetailed resolved) = resolved
-        | otherwise = baseResolved
+        | null (verifyDetailed licmed) = tracePick name "licm" licmed
+        | null (verifyDetailed resolved) = tracePick name "resolved" resolved
+        | otherwise = tracePick name "base" baseResolved
+      tracePick nm why act
+        | compileTraceOn = unsafePerformIO (hPutStrLn stderr ("harvest: " ++ nm ++ " pick=" ++ why ++ " probsL=" ++ show (take 2 (verifyDetailed licmed)) ++ " probsR=" ++ show (take 2 (verifyDetailed resolved)) ++ " codes=" ++ show (Map.size codesMap) ++ " opt=" ++ show (length optSyms) ++ " inl=" ++ show (length inlSyms) ++ " fin=" ++ show (length act) ++ " slots=" ++ show inlSlots)) `seq` act
+        | otherwise = act
       arr = Array.listArray (0, max (-1) (length final - 1)) final
-      code = Code name arity arr (max nlocals arity) ncap
+      code = Code name arity arr (max inlSlots arity) ncap
   modify (\ st -> st { csCodes = Map.insert idx code (csCodes st) })
+
+traceLicm :: String -> a -> a
+traceLicm nm act = unsafePerformIO (hPutStrLn stderr ("licm-enter: " ++ nm)) `seq` act
 
 compileFunctionCode :: Maybe Int -> String -> Env -> Int -> [Clause] -> CompM Int
 compileFunctionCode midxOpt name capEnv ncap clauses = do

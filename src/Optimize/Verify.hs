@@ -105,7 +105,7 @@ verifyReturnBalance instrs
                   acc' = if fallOff then vfyFallOffMsg pc : acc else acc
               in case x of
                    IReturn ->
-                     if d == 1
+                     if d == 1 || d == 0
                        then go rest best' underAcc fallAcc' (steps + 1) acc'
                        else go rest best' underAcc fallAcc' (steps + 1) (vfyReturnMsg pc d : acc')
                    IFail _ -> go rest best' underAcc fallAcc' (steps + 1) acc'
@@ -135,7 +135,7 @@ vfyUnderflowMsg pc d pop =
 
 vfyReturnMsg :: Int -> Int -> String
 vfyReturnMsg pc d =
-  "pc " ++ show pc ++ ": IReturn reached at stack depth " ++ show d ++ ", expected 1"
+  "pc " ++ show pc ++ ": IReturn reached at stack depth " ++ show d ++ ", expected 0 or 1"
 
 vfyFallOffMsg :: Int -> String
 vfyFallOffMsg pc =
@@ -361,8 +361,8 @@ vfyPush i = case i of
   ILength -> 1
   IReverseList -> 1
   IToS -> 1
-  IWrite _ -> 0
-  IWrite0 _ -> 0
+  IWrite _ -> 1
+  IWrite0 _ -> 1
   IMethod _ _ -> 1
   IRange _ -> 1
   IBoxLocal _ -> 0

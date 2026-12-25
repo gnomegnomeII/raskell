@@ -13,6 +13,9 @@ import VM.VM
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 import Data.List (foldl')
+import System.Environment (lookupEnv)
+import System.IO.Unsafe (unsafePerformIO)
+import System.IO (hPutStrLn, stderr)
 
 data LicmBlock = LicmBlock
   { licmBlockStart :: !Int
@@ -32,11 +35,20 @@ data Loop = Loop
 licmMaxRounds :: Int
 licmMaxRounds = 4
 
+licmTracePhase :: Bool
+licmTracePhase = unsafePerformIO (fmap (maybe False (== "debug")) (lookupEnv "RASK_LICM"))
+{-# NOINLINE licmTracePhase #-}
+
+licmTrace :: String -> a -> a
+licmTrace ph act
+  | licmTracePhase = unsafePerformIO (hPutStrLn stderr ("  licm-phase: " ++ ph)) `seq` act
+  | otherwise = act
+
 licmPass :: [Instr] -> [Instr]
 licmPass instrs
   | null instrs = []
   | otherwise =
-      let blocks = licmBlocks instrs
+      let blocks = licmTrace "blocks" (licmBlocks instrs)
       in if not (licmCfgOk instrs blocks)
            then instrs
            else licmIterate licmMaxRounds instrs
@@ -54,15 +66,15 @@ licmOnce :: [Instr] -> [Instr]
 licmOnce instrs
   | null instrs = []
   | otherwise =
-      let blocks = licmBlocks instrs
+      let blocks = licmTrace "blocks" (licmBlocks instrs)
       in if not (licmCfgOk instrs blocks)
            then instrs
            else
-             let loops = buildLoopsFrom instrs blocks
-                 plans = licmHoistPlans instrs blocks loops
+             let loops = licmTrace "loops" (buildLoopsFrom instrs blocks)
+                 plans = licmTrace "plans" (licmHoistPlans instrs blocks loops)
                  insertions = licmGatherInsertions plans
                  removals = licmGatherRemovals plans
-             in licmRebuild instrs insertions removals
+             in licmTrace "rebuild" (licmRebuild instrs insertions removals)
 
 buildLoops :: [Instr] -> [Loop]
 buildLoops instrs
@@ -385,7 +397,7 @@ licmScanBlock claimed blk = go (licmBlockStart blk) [] [] (licmBlockInstrs blk)
                  else go (pc + 1) [] out xs
           _
             | licmUnitAllowed x -> go (pc + 1) ((pc, x) : buf) out xs
-            | otherwise -> go (pc + 1) [] out (x : xs)
+            | otherwise -> go (pc + 1) [] out xs
     licmFirstPc [] = 0
     licmFirstPc ((p, _) : _) = p
 

@@ -6,13 +6,18 @@ module Optimize.Lambda
   , BodyClass (..)
   , classifyBody
   , isRecursiveCallee
-  , inlineableCallSite
+  , captureFree
+  , shiftInstr
+  , shiftInstrs
   , inlinedBody
+  , bodyStackOk
+  , inlineValueInstr
   , freshLocalBase
   , calleeIndexAt
   ) where
 
 import VM.VM
+import Optimize.StackCheck (effPop, effPush)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 import qualified Data.Array as Array
@@ -66,7 +71,7 @@ calleeIndexAt instr = case instr of
   _ -> Nothing
 
 reachesSelf :: Map.Map Int [Int] -> Int -> Int -> Bool
-reachesSelf graph start target = go [start] Set.empty
+reachesSelf graph start target = go (fromMaybe [] (Map.lookup start graph)) Set.empty
   where
     go [] _ = False
     go (n : rest) visited
@@ -129,49 +134,66 @@ isStraightLine instrs = all ok instrs
 isRecursiveCallee :: LambdaInfo -> Int -> Bool
 isRecursiveCallee info idx = Set.member idx (liRecursive info)
 
-inlineableCallSite :: LambdaInfo -> Int -> Int -> Bool
-inlineableCallSite info narg idx =
-  Map.member idx (liCodes info)
-  && not (isRecursiveCallee info idx)
-  && sizeOk
-  && classOk
-  where
-    sizeOk = case Map.lookup idx (liClassOf info) of
-               Just (BodyStraight body) -> length body <= liMaxBody info
-               Just (BodyTrivial _) -> True
-               _ -> False
-    classOk = case Map.lookup idx (liClassOf info) of
-                Just (BodyStraight body) -> paramsOnly body narg
-                Just (BodyTrivial _) -> narg == 0
-                _ -> False
-
-paramsOnly :: [Instr] -> Int -> Bool
-paramsOnly body narg = all usesOnlyParams body
-  where
-    usesOnlyParams instr = case instr of
-      ILoadLocal k -> k < narg
-      ILoadLocalRef k -> k < narg
-      _ -> True
-
 freshLocalBase :: Code -> Int
 freshLocalBase code = codeNLocals code
 
-inlinedBody :: Code -> Int -> Int -> Maybe [Instr]
-inlinedBody code narg baseLocal
-  | narg == 0 = case classOf of
-      BodyTrivial v -> Just [v]
-      BodyStraight body -> Just body
-      _ -> Nothing
-  | narg == 1 = case classOf of
-      BodyStraight body | paramsOnly body 1 -> Just [ remap i | i <- body ]
-      _ -> Nothing
-  | otherwise = Nothing
+captureFree :: Code -> Bool
+captureFree code = all ok (elemsSafe (codeInstrs code))
   where
-    classOf = classifyBody code
-    remap instr = case instr of
-      ILoadLocal 0 -> ILoadLocal baseLocal
-      ILoadLocalRef 0 -> ILoadLocalRef baseLocal
-      _ -> instr
+    ok instr = case instr of
+      ILoadCapture _ -> False
+      ILoadCaptureRef _ -> False
+      IStoreCapture _ -> False
+      IPushClosure _ _ -> False
+      _ -> True
+
+shiftInstr :: Int -> Instr -> Instr
+shiftInstr b instr = case instr of
+  ILoadLocal k -> ILoadLocal (k + b)
+  ILoadLocalRef k -> ILoadLocalRef (k + b)
+  IStoreLocal k -> IStoreLocal (k + b)
+  IBoxLocal k -> IBoxLocal (k + b)
+  IMakeCellLocal k -> IMakeCellLocal (k + b)
+  IPrependLocal k -> IPrependLocal (k + b)
+  IListLenEq k -> IListLenEq (k + b)
+  IListLenAtLeast k -> IListLenAtLeast (k + b)
+  ISliceFrom k -> ISliceFrom (k + b)
+  _ -> instr
+
+shiftInstrs :: Int -> [Instr] -> [Instr]
+shiftInstrs b = map (shiftInstr b)
+
+inlinedBody :: Code -> Int -> Int -> Maybe [Instr]
+inlinedBody code _narg baseLocal
+  | not (captureFree code) = Nothing
+  | otherwise = case classifyBody code of
+      BodyTrivial v -> Just (shiftInstrs baseLocal [v])
+      BodyStraight eff -> Just (shiftInstrs baseLocal eff)
+      _ -> Nothing
+
+bodyStackOk :: [Instr] -> Bool
+bodyStackOk eff = go (0 :: Int) eff
+  where
+    go d [] = d == 1
+    go d (i : is) =
+      let d' = d - effPop i + effPush i
+      in d' >= 0 && go d' is
+
+inlineValueInstr :: Instr -> Bool
+inlineValueInstr instr = case instr of
+  IPushInt _ -> True
+  IPushFloat _ -> True
+  IPushStr _ -> True
+  IPushSym _ -> True
+  IPushBool _ -> True
+  IPushNil -> True
+  ILoadLocal _ -> True
+  ILoadGlobal _ -> True
+  ILoadCapture _ -> True
+  ILoadCaptureRef _ -> True
+  IPushFunc _ -> True
+  IPushBuiltin _ -> True
+  _ -> False
 
 lambdaPass :: [Instr] -> [Instr]
 lambdaPass = fixedPoint
@@ -189,24 +211,50 @@ eliminateDeadPushes = go
     go (IPushBuiltin _ : IPop : r) = let (rs, _) = go r in (rs, True)
     go (x : r) = let (rs, b) = go r in (x : rs, b)
 
-lambdaInlinePass :: Map.Map Int Code -> Int -> [Instr] -> [Instr]
-lambdaInlinePass codes baseLocal instrs = go instrs
+lambdaInlinePass :: Map.Map Int Code -> Int -> [Instr] -> ([Instr], Int)
+lambdaInlinePass codes base instrs = go instrs base
   where
-    info = buildLambdaInfo codes 24
-    go [] = []
-    go xs@(first : rest) =
-      case inlineAt xs of
-        Just (replacement, remaining) -> go (replacement ++ remaining)
-        Nothing -> first : go rest
-    inlineAt xs = case xs of
+    info = buildLambdaInfo codes maxInlineBody
+    maxInlineBody = 24
+    maxTotalSlots = 4096
+    go [] acc = ([], acc)
+    go xs@(first : rest) acc =
+      case inlineAt xs acc of
+        Just (repl, usedSlot, remaining) ->
+          let (out, maxSlot) = go remaining usedSlot
+          in (repl ++ out, max maxSlot acc)
+        Nothing ->
+          let (out, maxSlot) = go rest acc
+          in (first : out, max maxSlot acc)
+    inlineAt xs acc = case xs of
       (IPushFunc idx : ICall 0 : r)
-        | inlineable 0 idx -> bodyReplacement idx >>= \repl -> Just (repl, r)
+        | eligible acc 0 idx -> bodyAt idx acc r
       (IPushClosure idx 0 : ICall 0 : r)
-        | inlineable 0 idx -> bodyReplacement idx >>= \repl -> Just (repl, r)
+        | eligible acc 0 idx -> bodyAt idx acc r
+      (IPushFunc idx : arg : ICall 1 : r)
+        | inlineValueInstr arg, eligible acc 1 idx -> bodyAt1 idx arg acc r
       _ -> Nothing
-    inlineable narg idx = inlineableCallSite info narg idx
-    bodyReplacement idx = case Map.lookup idx codes of
+    eligible acc narg idx =
+      Map.member idx codes
+        && not (isRecursiveCallee info idx)
+        && sizeOk acc narg idx
+    sizeOk acc narg idx = case Map.lookup idx codes of
+      Nothing -> False
+      Just code ->
+        let effLen = case classifyBody code of
+              BodyTrivial _ -> 1
+              BodyStraight b -> length b
+              _ -> maxInlineBody + 1
+        in effLen <= maxInlineBody && narg <= 1 && acc + codeNLocals code <= maxTotalSlots
+    bodyAt idx acc r = case Map.lookup idx codes of
       Nothing -> Nothing
-      Just code -> case inlinedBody code 0 0 of
-                     Just body -> Just body
-                     Nothing -> Nothing
+      Just code
+        | Just eff <- inlinedBody code 0 acc, bodyStackOk eff ->
+            Just (eff, acc + codeNLocals code, r)
+      _ -> Nothing
+    bodyAt1 idx arg acc r = case Map.lookup idx codes of
+      Nothing -> Nothing
+      Just code
+        | Just eff <- inlinedBody code 1 acc, bodyStackOk eff ->
+            Just (arg : IStoreLocal acc : eff, acc + codeNLocals code, r)
+      _ -> Nothing
