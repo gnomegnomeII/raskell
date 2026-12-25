@@ -138,8 +138,6 @@ runProgramWithArgs src args = do
 runProgram :: String -> IO ()
 runProgram src = runProgramWithArgs src []
 
--- Interactive function-level debugger: `--trace` logs every call;
--- names in `breaks` pause execution at function entry.
 runProgramDebug :: String -> [String] -> Bool -> [String] -> IO ()
 runProgramDebug src args trace breaks = do
   hSetBuffering stdout LineBuffering

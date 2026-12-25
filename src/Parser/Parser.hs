@@ -778,7 +778,6 @@ parseStatement = do
               setToks saved
               parseExprStatement
 
--- Destructuring assignment: [a, b, c] = expr
 parseDestructure :: Parser ([String], Expr)
 parseDestructure = do
   lbr <- atPunct '['
@@ -2466,3 +2465,4 @@ parsePatternPrimary = do
           skipNL
           parsePatList (p : acc)
         else return (reverse (p : acc))
+

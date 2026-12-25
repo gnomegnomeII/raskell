@@ -213,7 +213,6 @@ opPow a b =
       return (VFloat (dx ** dy))
 
 
--- ---- numeric / string helper builtins ----
 
 opBitAnd :: Value -> Value -> IO Value
 opBitAnd (VInt a) (VInt b) = return (VInt (a .&. b))
@@ -509,7 +508,7 @@ data Instr
   | IIsNonEmpty
   | IFail String
   | IDeref
-  deriving (Show, Read)
+  deriving (Show, Read, Eq)
 
 data Code = Code
   { codeName :: String
@@ -538,8 +537,6 @@ data VMState = VMState
   , vmDebug :: IORef (Maybe DebugHook)
   }
 
--- Real debugger hook: invoked at every function entry with the callee
--- name and evaluated arguments. The hook decides whether to pause.
 type DebugHook = String -> [Value] -> IO ()
 
 builtinNames :: [String]
@@ -1220,7 +1217,6 @@ makeRange lo hi incl = do
   return (VList vals)
 
 
--- ---- FFI trampolines (general-purpose-register signatures) ----
 
 foreign import ccall "dynamic" rsFfiV0 :: FunPtr (IO ()) -> IO ()
 foreign import ccall "dynamic" rsFfiI0 :: FunPtr (IO Int64) -> IO Int64
@@ -1238,7 +1234,6 @@ foreign import ccall "dynamic" rsFfiV4 :: FunPtr (Int64 -> Int64 -> Int64 -> Int
 foreign import ccall "dynamic" rsFfiI4 :: FunPtr (Int64 -> Int64 -> Int64 -> Int64 -> IO Int64) -> Int64 -> Int64 -> Int64 -> Int64 -> IO Int64
 foreign import ccall "dynamic" rsFfiS4 :: FunPtr (Int64 -> Int64 -> Int64 -> Int64 -> IO (Ptr CChar)) -> Int64 -> Int64 -> Int64 -> Int64 -> IO (Ptr CChar)
 
--- ---- builtin implementations for the systems layer ----
 
 systemsBuiltin :: VMState -> String -> [Value] -> IO Value
 systemsBuiltin st name args = case name of
@@ -1581,7 +1576,6 @@ tryDlclose dl = do
   _ <- dlclose dl
   return ()
 
--- ---- systems layer: regions, mutable collections, io, ffi, allocator hook ----
 
 data RegionState = RegionState
   { regPtrs :: IORef [Ptr ()]
@@ -2932,3 +2926,4 @@ methodTimes st recv args =
       return VNil
     (VInt _, _) -> throwVM "times expects a block"
     _ -> throwVM "times expects an integer receiver"
+

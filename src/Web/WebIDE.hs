@@ -45,7 +45,7 @@ htons :: Int -> Word16
 htons p = fromIntegral ((p `mod` 256) * 256 + p `div` 256)
 
 readRequest :: CInt -> IO (String, String)
-readRequest fd = go "" 
+readRequest fd = go ""
   where
     go acc = do
       chunk <- readFd fd 4096

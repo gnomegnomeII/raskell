@@ -10,7 +10,7 @@ FAIL=0
 for t in "$DIR"/cases/*.rhs; do
   name="$(basename "$t" .rhs)"
   expected="$DIR/cases/$name.out"
-  actual="$("$BIN" "$t" 2>&1)"
+  actual="$(timeout 90 "$BIN" "$t" 2>&1)"
   if [ ! -f "$expected" ]; then
     echo "SKIP $name (no expected output)"
     continue
