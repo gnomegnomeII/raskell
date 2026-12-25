@@ -127,6 +127,17 @@ Method call with no parens works when an argument follows: `xs.map f`.
 
 `$` is function application: `puts $ fib 10`.
 
+`{}` is the empty dict. `not e` is the negation operator (synonym for
+`!e`):
+
+```haskell
+puts ({})                 -- {}
+puts (not (1 in [2]))     -- true
+```
+
+A trailing block after a call becomes one of its arguments:
+`f "x" { |y| y }` calls `f` with the string and the block.
+
 `?:` is the elvis operator: `a ?: b` is `a` when `a` is not `nil`,
 otherwise `b`:
 

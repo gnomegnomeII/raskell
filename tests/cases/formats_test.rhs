@@ -1,0 +1,171 @@
+import ../../stdlib/jsonpath
+import ../../stdlib/csv
+import ../../stdlib/ini
+import ../../stdlib/templ
+import ../../stdlib/diff
+
+# Golden test for the JsonPath, Csv, Ini, Templ and Diff stdlib packages.
+# Newline-containing strings are bound to names first (newline escapes
+# misparse in non-final argument position).
+
+# ---- a nested JSON-style value (string keys, as stdlib/json produces)
+data = dict_from [["a", dict_from [["b", dict_from [["c", 42], ["d", "str"]]], ["0", 10], ["list", [10, 20, 30]]]], ["items", [dict_from [["name", "x"], ["qty", 1]], dict_from [["name", "y"], ["qty", 2]], dict_from [["name", "z"], ["qty", 3]]]], ["top", "leaf"]]
+
+# ---- jpGet / jpQuery / jpHas
+puts (jpGet data "a.b.c")
+puts (jpGet data "a.b.d")
+puts (jpGet data "a.list.1")
+puts (jpGet data "a.list.5")
+puts (jpGet data "a.nope")
+puts (jpGet data "a.b.c.deeper")
+puts (jpGet data "")
+puts (jpGet data "$")
+puts (jpQuery data "$.a.b.c")
+puts (jpQuery data "$.top")
+puts (jpHas data "a.b.d")
+puts (jpHas data "a.nope")
+puts (jpHas data "top")
+
+# ---- jpSet (functional rebuild)
+s1 = jpSet data "top" "changed"
+puts (jpGet s1 "top")
+puts (jpGet data "top")
+s2 = jpSet data "a.b.e" 99
+puts (jpGet s2 "a.b.e")
+puts (jpGet s2 "a.b.c")
+s3 = jpSet data "a.list.0" 99
+puts (jpGet s3 "a.list.0")
+puts (jpGet s3 "a.list.1")
+s4 = jpSet data "new.key" 7
+puts (jpGet s4 "new.key")
+s5 = jpSet data "a.list.9" 0
+puts (jpGet s5 "a.list.9")
+puts (jpGet s5 "a.list.0")
+
+# ---- jpDelete
+d1 = jpDelete data "a.b.d"
+puts (jpGet d1 "a.b.d")
+puts (jpGet d1 "a.b.c")
+d2 = jpDelete data "a.list.1"
+puts (d2.get("a").get("list"))
+d3 = jpDelete data "top"
+puts (jpGet d3 "top")
+puts (jpGet d3 "a.b.c")
+d4 = jpDelete data "missing.path"
+puts (jpGet d4 "top")
+d5 = jpDelete data "a.list.9"
+puts (d5.get("a").get("list"))
+
+# ---- jpCollect (wildcards)
+puts (jpCollect data "items.*.name")
+puts (jpCollect data "items.*.qty")
+puts (jpCollect data "$.items.0.name")
+puts (jpCollect data "a.list.*")
+puts (jpCollect data "a.*")
+puts (jpCollect data "nope.*")
+puts (jpCollect data "*")
+
+# ---- jpPaths / jpLeaves
+puts (jpPaths data)
+puts (jpLeaves data)
+nested = dict_from [["x", dict_from [["y", [1, 2]]]]]
+puts (jpPaths nested)
+puts (jpLeaves nested)
+puts (jpGet nested "x.y.1")
+puts (jpGet (jpSet nested "x.y.0" 9) "x.y.0")
+
+# ---- csv
+csvText = "name,qty,note\n\"Smith, John\",3,\"say \"\"hi\"\"\"\nplain,4,x"
+rows = csvParse csvText
+puts rows
+puts (csvRowParse "a,\"b,c\",d")
+puts (csvRowParse "\"\"\"q\"\"\",z")
+puts (csvEncode rows)
+puts (csvParse (csvEncode rows))
+puts (csvToDicts rows)
+puts (csvFromDicts (csvToDicts rows) ["name", "qty", "note"])
+puts (csvColumns rows 1)
+sumText = "id,val\n1,10\n2,20\n3,x\n4,\n"
+puts (csvSumColumn sumText 1)
+crlfText = "a,b\r\nc,d\r\n"
+puts (csvParse crlfText)
+puts (csvEncode [["has,comma", "he\"x"]])
+puts (csvRowParse "single")
+puts (csvParse "onlyone")
+puts (csvToDicts [])
+puts (csvFromDicts [] ["h1", "h2"])
+puts (csvColumns [["a", "b"], ["c"]] 5)
+sumText2 = "n,v\n1,5\n2,\n"
+puts (csvSumColumn sumText2 1)
+puts (csvEncode [])
+
+# ---- ini
+iniText = "; comment\n# another\npreamble=1\n\n[server]\nhost = example.com\nport=8080\n\n[db]\nuser=admin\n"
+ini1 = iniParse iniText
+puts ini1
+puts (iniGet ini1 "server" "host")
+puts (iniGet ini1 "server" "nope")
+puts (iniHas ini1 "db" "user")
+puts (iniHas ini1 "db" "nope")
+puts (iniSections ini1)
+ini2 = iniSet ini1 "server" "proto" "https"
+puts (iniGet ini2 "server" "proto")
+puts (iniGet ini2 "server" "host")
+puts (iniEncode ini2)
+puts (iniParse (iniEncode ini2))
+puts (iniParse (iniEncode ini2) == ini2)
+puts (iniParse "")
+noSec = iniGet ini1 "nosection" "key"
+puts (noSec == nil)
+puts (iniHas ini1 "nosection" "key")
+ini3 = iniSet (dict_from []) "fresh" "k" "v"
+puts (iniGet ini3 "fresh" "k")
+puts ("[" ++ iniEncode (dict_from []) ++ "]")
+
+# ---- templ
+vars = dict_from [["name", "World"], ["items", ["a", "b", "c"]], ["flag", true], ["off", false], ["n", 42]]
+puts (tplRender "Hello {{name}}!" vars)
+puts (tplRender "Hi {{missing}} end" vars)
+puts (tplRender "n={{n}} f={{flag}}" vars)
+puts (tplRenderStrict "strict {{name}}" vars)
+puts (tplRenderStrict "strict {{n}}" vars)
+puts (tplLoop "{{#each items}}[{{it}}]{{/each}}" "it" "items" vars)
+puts (tplLoop "x{{#each missing}}[{{it}}]{{/each}}y" "it" "missing" vars)
+puts (tplIf "{{#if flag}}YES{{/if}}" "flag" vars)
+puts (tplIf "{{#if off}}YES{{/if}}" "off" vars)
+puts (tplIf "{{#if nope}}YES{{/if}}" "nope" vars)
+puts (tplEscapeHtml "<b>Hi & 'bye'</b>")
+puts (tplRenderAll "<ul>{{#each items it}}<li>{{it}}</li>{{/each}}</ul>{{#if flag}}on{{/if}} {{name}}" vars)
+puts (tplRenderAll "{{#if off}}no{{/if}}done" vars)
+puts (tplRenderAll "{{#each items}}[{{items}}]{{/each}}" vars)
+puts ("[" ++ tplRender "" vars ++ "]")
+puts ("[" ++ tplRender "no tokens here" vars ++ "]")
+puts ("[" ++ tplLoop "{{#each empty}}[{{it}}]{{/each}}" "it" "empty" (dict_from [["empty", []]]) ++ "]")
+puts (tplRenderAll "{{#each items it}}({{it}}){{/each}}!" (dict_from [["items", ["solo"]]]))
+
+# tplRenderStrict throws on missing variables; catch and display.
+safeStrict t v = try
+  tplRenderStrict t v
+catch e
+  "err: #{e}"
+end
+puts (safeStrict "bad {{nope}}" vars)
+
+# ---- diff
+a = ["alpha", "beta", "gamma"]
+b = ["alpha", "delta", "gamma", "eps"]
+puts (dfLcs a b)
+puts (dfLcs ["x"] [])
+puts (dfLcs [] [])
+puts (dfDiffLines a b)
+puts (dfDiffStat a b)
+puts (sprintf "%.4f" (dfSimilarity a b))
+puts (sprintf "%.4f" (dfSimilarity [] []))
+puts (dfDiffLines ["same"] ["same"])
+puts (dfDiffLines [] ["new1", "new2"])
+puts (dfDiffLines ["drop1", "drop2"] ["drop1", "drop2", "add3"])
+puts (dfLcs ["a", "b", "c"] ["a", "b", "c"])
+puts (dfDiffStat ["same"] ["same"])
+puts (dfDiffLines ["x", "y"] ["x", "y"])
+puts (sprintf "%.4f" (dfSimilarity ["a", "b"] ["a", "b"]))
+puts (dfLcs ["only", "here"] ["and", "there"])

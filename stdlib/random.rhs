@@ -1,0 +1,48 @@
+module Random
+
+# Deterministic pseudo-randomness: a small LCG so the same seed always
+# produces the same sequence on every implementation.
+
+# Core generator state is just an integer seed; pass it along the chain.
+advance seed = (seed * 6364136223846793005 + 1442695040888963407) % 4611686018427387904
+
+# Float in [0, 1).
+unit seed = to_f (advance seed) / 4611686018427387904.0
+
+# Integer in [lo, hi] inclusive.
+randInt seed lo hi = lo + (advance seed) % (hi - lo + 1)
+
+# Pick a random element of a list (nil when empty).
+choice seed xs =
+  if length xs == 0
+    then nil
+    else xs[randInt seed 0 (length xs - 1)]
+
+# Shuffle a list: Fisher-Yates driven by the seed.
+shuffle seed xs = shuffleAt seed xs (length xs - 1)
+
+shuffleAt seed xs i =
+  if i <= 0
+    then xs
+    else
+      let j = randInt seed 0 i
+          left = take j xs
+          swapped = left ++ [xs[i]] ++ take (i - j - 1) (drop (j + 1) xs) ++ [xs[j]] ++ drop (i + 1) xs
+      in shuffleAt (advance seed) swapped (i - 1)
+
+# A sequence of n floats in [0, 1), chained through the seed.
+floats seed n = floatsGo seed n []
+
+floatsGo seed n acc =
+  if length acc == n
+    then reverse acc
+    else floatsGo (advance seed) n (unit seed : acc)
+
+# n integers in [lo, hi].
+ints seed n lo hi =
+  if n <= 0
+    then []
+    else [randInt seed lo hi] ++ ints (advance seed) (n - 1) lo hi
+
+# Roll n k-sided dice and sum them.
+dice seed n sides = sum (ints seed n 1 sides)

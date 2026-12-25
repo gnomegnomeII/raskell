@@ -5,6 +5,74 @@ All notable changes to Raskell will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-25
+
+The "huge" release: the standard library grew from 11 packages to 36, the
+codebase passed 50k lines, and two real compiler bugs got fixed along the
+way (closure capture over later parameters, and trailing blocks being
+stolen by call arguments).
+
+### Added
+- 25 new stdlib packages, all pure Raskell, all covered by dual-engine
+  goldens: `struct` (heaps, LRU, union-find, trie, BST, bitset, deque),
+  `sortlib` (7 sorts + binary/lower/upper-bound + Kadane + two-sum +
+  exponential/jump search), `search` folded into sortlib, `bigint`
+  (unbounded integers, Karatsuba, modular inverse, primality, base
+  conversion), `rational` (exact fractions, continued fractions),
+  `complex2` (complex exp/log/trig/DFT with hand-rolled series),
+  `calculus` (Simpson/Romberg, Newton/bisection/secant, RK4/Euler,
+  Lagrange), `matrix2` (LU, Cholesky, Gauss-Jordan inverse, eigen via
+  power iteration, RREF, Gram-Schmidt, Kronecker), `ml` (k-means, k-NN,
+  ID3 decision trees, naive Bayes, gradient-descent linear + logistic
+  regression, confusion matrices), `stats2` (distributions, Welch t,
+  chi-square, EMA, bootstrap), `graph` (BFS/DFS, Dijkstra, Kahn topo,
+  Kruskal/Prim MST, bipartite, clustering), `text` (Levenshtein,
+  Soundex, n-grams, casing, wrapping), `encoding` (URL/HTML/base32/
+  morse/RLE/xor), `jsonpath`, `csv`, `ini`, `templ` ({{var}}, loops,
+  ifs), `diff` (LCS), `datetime` (JDN, Easter, month clamping),
+  `geometry` (convex hull, point-in-polygon, segment intersection,
+  Bresenham), `units` (six categories + temperature), `ledger` (cent
+  arithmetic, amortization, NPV/IRR), `compress` (RLE, Huffman, CRC-16),
+  `path`, `validate`, `maybe` (Option + Result)
+- `docs/STDLIB.md` documenting all 36 packages; `docs/IIDE.md`
+- iIde, the terminal IDE (app/IIDE): real editor with lexer-driven
+  syntax highlighting, file list, diagnostics panel, build/run/debug via
+  the in-process compiler and VM; `--check`/`--run`/`--debug` headless
+  modes; function-level debugger with `--break=fn` and `--trace`
+- `rawhaskell-bin --debug file.rhs --break=fn --trace` standalone
+  debugger (VM debug hook at function entry)
+- Prelude: 31 new functions (trimStart/trimEnd, groupConsecutive,
+  uniqueBy, intersect, difference, isSubset, allDifferent, safeDiv,
+  safeMod, roundTo-adjacent helpers, padding, casing, degrees/radians)
+- Systems-layer goldens: `stdlib_base` (term/random/binary),
+  `stats2_test`, `path_validate_test`, `maybe_test`, plus goldens for
+  the json/list/strutil/matrix/ai demos (53 cases total)
+- `examples/algorithms.rhs`, `examples/maybe_demo.rhs`,
+  `examples/showcase.rhs`, `examples/donut.rhs` (ASCII 3D renderer)
+- tests/run_native.sh: native-suite runner with build timeouts sized for
+  slow hosts
+
+### Fixed
+- Trailing blocks after a call are now arguments of that call instead of
+  being stolen by the last argument: `f "x" { |y| y }` previously parsed
+  as `f("x"{|y|y})` ("not callable") in both engines
+- Closures now capture the parameter they reference instead of binding
+  positionally to the first parameter (both engines)
+- C engine: top-level function definitions in user code now shadow
+  same-named prelude/module definitions (unit-tagged grouping; previously
+  the prelude won), matching the Haskell engine
+- `{}` evaluates to the empty dict (was: a function value)
+- `not e` works as a word-level negation operator (both engines)
+- `sprintf "%.Nf"`: identical rounding in both engines (scale-and-round
+  with half-to-even), negative zero preserved, huge values fall back to
+  the platform formatter
+- `flatten` is deep in the C runtime too (was shallow; VM was deep)
+- `to_i "3.5"` parses the integer prefix in the VM (was 35; native gave 3)
+- `stdlib/binary.rhs` hexDump ASCII column (asciiOf returned a list)
+
+### Changed
+- Version 1.2.0 across cabal, both binaries, and iIde
+
 ## [1.1.0] - 2026-12-25
 
 ### Added

@@ -1,0 +1,304 @@
+module Ml
+
+# Machine-learning toolkit written in pure Raskell: k-means, k-NN,
+# a categorical decision tree, naive Bayes text classification, linear
+# and logistic regression by gradient descent, and confusion-matrix
+# scoring. Every function body is a single line so both the GHC VM and
+# the native C compiler parse it identically. All randomness comes from
+# a seeded LCG, so results are fully deterministic.
+
+# ---------------------------------------------------------------------------
+# shared helpers (ml prefix): log, deterministic sort, seeded shuffle
+# ---------------------------------------------------------------------------
+
+# ln(2) as an exact double literal; used by the log/exp series below.
+mlLn2 = 0.6931471805599453
+
+# Natural logarithm via argument reduction by powers of two plus the
+# atanh series: ln(x) = 2*atanh((x-1)/(x+1)) + k*ln(2) for x = m*2^k.
+mlLn x = mlLnGo x 0
+
+mlLnGo x k | x >= 0.5 && x < 2.0 = mlLnAtanh ((x - 1.0) / (x + 1.0)) + k * mlLn2 | x >= 2.0 = mlLnGo (x / 2.0) (k + 1) | otherwise = mlLnGo (x * 2.0) (k - 1)
+
+mlLnAtanh t = 2.0 * mlLnSeriesGo t (t * t) 0.0 0 30
+
+mlLnSeriesGo term t2 acc n limit | n >= limit = acc | otherwise = mlLnSeriesGo (term * t2 * to_f (2 * n + 1) / to_f (2 * n + 3)) t2 (acc + term) (n + 1) limit
+
+# Exponential via range reduction: exp(x) = exp(r) * 2^k with
+# r = x - k*ln(2), |r| <= ln(2)/2, and the Taylor series for exp(r).
+mlExp x = mlExpReduce x (floor (x / mlLn2 + 0.5))
+
+mlExpReduce x k = let r = x - k * mlLn2 in mlExpSeries r * mlPow2 k
+
+mlExpSeries r = mlExpSum 1.0 r 0.0 0 22
+
+mlExpSum term r acc n limit | n >= limit = acc | otherwise = mlExpSum (term * r / to_f (n + 1)) r (acc + term) (n + 1) limit
+
+mlPow2 k = mlPow2Go 1.0 k
+
+mlPow2Go acc 0 = acc
+
+mlPow2Go acc k = mlPow2Go (if k > 0 then acc * 2.0 else acc / 2.0) (if k > 0 then k - 1 else k + 1)
+
+# Stable sigmoid used by the logistic regression.
+mlSigmoid z = if z >= 0.0 then 1.0 / (1.0 + mlExp (0.0 - z)) else mlExp z / (1.0 + mlExp z)
+
+# Distinct elements of a sorted list.
+mlDedupGo [] = []
+
+mlDedupGo [x] = [x]
+
+mlDedupGo [x, y, ...rest] = if y == x then mlDedupGo ([y] ++ rest) else [x] ++ mlDedupGo ([y] ++ rest)
+
+mlSortUniq xs = mlDedupGo (sort xs)
+
+# Deterministic insertion sort with an explicit pairwise comparator
+# (strict "better" relation; equal elements keep input order).
+mlSortCmp cmp xs = mlSbGo cmp xs []
+
+mlSbGo cmp [] acc = acc
+
+mlSbGo cmp [x, ...rest] acc = mlSbGo cmp rest (mlSbInsert cmp x acc)
+
+mlSbInsert cmp x [] = [x]
+
+mlSbInsert cmp x [y, ...ys] = if cmp x y then [x, y] ++ ys else [y] ++ mlSbInsert cmp x ys
+
+# Seeded LCG (same generator as stdlib/random) and helpers built on it.
+mlLcg seed = (seed * 6364136223846793005 + 1442695040888963407) % 4611686018427387904
+
+mlShufGo seed xs i | i <= 0 = xs | otherwise = let s = mlLcg seed in mlShufGo s (mlSwapAt xs i (s % (i + 1))) (i - 1)
+
+mlShufIdx seed n = mlShufGo seed [i | i <- 0..n - 1] (n - 1)
+
+mlSwapAt xs i j = [if k == i then xs[j] else if k == j then xs[i] else v | [k, v] <- zip (0..length xs - 1) xs]
+
+# Majority label; ties are broken toward the smallest label in sorted
+# order, which keeps the result deterministic.
+mlCountL lab ls = length [x | x <- ls, x == lab]
+
+mlMajority ls | length ls == 0 = nil | otherwise = mlBestLab (mlSortUniq ls) ls (head (mlSortUniq ls)) (mlCountL (head (mlSortUniq ls)) ls)
+
+mlBestLab [] _ best _ = best
+
+mlBestLab [c, ...cs] ls best bestC = let n = mlCountL c ls in if n > bestC then mlBestLab cs ls c n else mlBestLab cs ls best bestC
+
+# ---------------------------------------------------------------------------
+# k-means (2-D points)
+# ---------------------------------------------------------------------------
+
+# Euclidean distance between two 2-D points.
+kmDist a b = sqrt ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]))
+
+# Index of the closest center; ties go to the lowest index.
+kmNearestFrom p cs i best bestD | i >= length cs = best | kmDist p cs[i] < bestD = kmNearestFrom p cs (i + 1) i (kmDist p cs[i]) | otherwise = kmNearestFrom p cs (i + 1) best bestD
+
+kmAssign p cs = if length cs == 0 then 0 else kmNearestFrom p cs 1 0 (kmDist p cs[0])
+
+# Mean of a group of points; [x, y] coordinate-wise.
+kmMean grp = [to_f (sum [p[0] | p <- grp]) / to_f (length grp), to_f (sum [p[1] | p <- grp]) / to_f (length grp)]
+
+# Keep the old center when a cluster became empty.
+kmMeanKeep old grp = if length grp == 0 then old else kmMean grp
+
+# One Lloyd iteration: reassign then recompute centers.
+kmFitStep points centers = let assigns = [kmAssign p centers | p <- points] in [kmMeanKeep c0 [p | [p, ci] <- zip points assigns, ci == c] | [c, c0] <- zip (0..length centers - 1) centers]
+
+kmIter points centers 0 = centers
+
+kmIter points centers n = kmIter points (kmFitStep points centers) (n - 1)
+
+# Initial centers: k distinct points picked by a seeded Fisher-Yates.
+kmSeedCenters points k seed = let idxs = take k (mlShufIdx seed (length points)) in [points[i] | i <- idxs]
+
+# Fixed-iteration k-means; returns centers, final assignments and iters.
+kmFit points k iters seed = let centers0 = kmSeedCenters points k seed; centersF = kmIter points centers0 iters in {"centers" => centersF, "assign" => [kmAssign p centersF | p <- points], "iters" => iters}
+
+# Squared distance from a point to its nearest center.
+kmSqDist p centers = let d = kmDist p centers[kmAssign p centers] in d * d
+
+# Total within-cluster scatter (lower is tighter).
+kmInertia points centers = sum [kmSqDist p centers | p <- points]
+
+# Mean distance from each point to its assigned center.
+kmAvgDist points centers = to_f (sum [kmDist p centers[kmAssign p centers] | p <- points]) / to_f (length points)
+
+# ---------------------------------------------------------------------------
+# k-nearest neighbors
+# ---------------------------------------------------------------------------
+
+# Order pairs [distance, index] by distance, then by index.
+knnBetter a b = if a[0] < b[0] then true else if a[0] > b[0] then false else a[1] < b[1]
+
+# Majority label among the k nearest training points of the query.
+knnClassify points labels query k = let pairs = [[kmDist query p, i] | [p, i] <- zip points (0..length points - 1)]; near = take k (mlSortCmp knnBetter pairs) in mlMajority [labels[row[1]] | row <- near]
+
+# All training points sorted by distance to the query: [distance, index].
+knnDistances points query = mlSortCmp knnBetter [[kmDist query p, i] | [p, i] <- zip points (0..length points - 1)]
+
+# The k nearest neighbor indices, closest first.
+knnNearest points query k = [row[1] | row <- take k (knnDistances points query)]
+
+# ---------------------------------------------------------------------------
+# decision tree (categorical features given as integer indices)
+# ---------------------------------------------------------------------------
+
+# Label counts over distinct labels (sorted, so the order is stable).
+dtCounts labels = [mlCountL v labels | v <- mlSortUniq labels]
+
+# Shannon entropy in bits of a count list.
+dtEntropy counts = let total = to_f (sum counts) in 0.0 - foldl { |acc, c| acc + (if c == 0 then 0.0 else (to_f c / total) * (mlLn (to_f c / total) / mlLn2)) } 0.0 counts
+
+# Distinct values taken by feature index feat over the rows.
+dtValues rows feat = mlSortUniq [row[feat] | row <- rows]
+
+dtRowsFor rows feat v = [row | row <- rows, row[feat] == v]
+
+dtLabelsFor rows labels feat v = [lab | [lab, row] <- zip labels rows, row[feat] == v]
+
+# Weighted child entropy contributed by one feature value.
+dtGainTerm rows labels feat v = let gr = dtRowsFor rows feat v; gl = dtLabelsFor rows labels feat v in (to_f (length gr) / to_f (length rows)) * dtEntropy (dtCounts gl)
+
+# Information gain of splitting on feat; ties prefer the lower index.
+dtInfoGain rows labels feat = dtEntropy (dtCounts labels) - sum [dtGainTerm rows labels feat v | v <- dtValues rows feat]
+
+dtBetterGain a b = if a[0] > b[0] then true else if a[0] < b[0] then false else a[1] < b[1]
+
+# Trees are nested lists: ["leaf", label] or
+# ["node", feat, [[value, subtree], ...], defaultLabel].
+dtBuild rows labels features maxDepth | length labels == 0 = ["leaf", nil] | length (mlSortUniq labels) == 1 = ["leaf", head labels] | maxDepth <= 0 = ["leaf", mlMajority labels] | otherwise = dtBranch rows labels features maxDepth
+
+dtBranch rows labels features maxDepth = let gains = [[dtInfoGain rows labels f, f] | f <- features]; bestPair = head (mlSortCmp dtBetterGain gains) in if bestPair[0] <= 0.0 then ["leaf", mlMajority labels] else ["node", bestPair[1], dtKids rows labels features (maxDepth - 1) bestPair[1], mlMajority labels]
+
+# Subtrees for each value of the chosen feature; the feature is not
+# reused below it (plain ID3).
+dtKids rows labels features depth feat = [[v, dtBuild (dtRowsFor rows feat v) (dtLabelsFor rows labels feat v) (dtWithout features feat) depth] | v <- dtValues rows feat]
+
+dtWithout features feat = [f | f <- features, f != feat]
+
+dtClassify tree row | tree[0] == "leaf" = tree[1] | otherwise = dtLook tree[2] row tree[1] tree[3]
+
+dtLook [] _ _ defaultLab = defaultLab
+
+dtLook [[v, sub], ...rest] row feat defaultLab = if row[feat] == v then dtClassify sub row else dtLook rest row feat defaultLab
+
+# Depth of the tree (a lone leaf has depth 0).
+dtTreeDepth tree | tree[0] == "leaf" = 0 | otherwise = 1 + max_list [dtTreeDepth sub | [v, sub] <- tree[2]]
+
+# Number of leaf nodes.
+dtLeafCount tree | tree[0] == "leaf" = 1 | otherwise = sum [dtLeafCount sub | [v, sub] <- tree[2]]
+
+# Predict labels for a batch of rows.
+dtPredict tree rows = [dtClassify tree row | row <- rows]
+
+# ---------------------------------------------------------------------------
+# naive Bayes text classification (documents are lists of words)
+# ---------------------------------------------------------------------------
+
+# Vocabulary: distinct words over all documents, sorted.
+nbVocab docs = mlSortUniq (flatten docs)
+
+nbPriors labels = dict_from [[l, to_f (mlCountL l labels) / to_f (length labels)] | l <- mlSortUniq labels]
+
+# Occurrences of word w across the given documents.
+nbWordCount w ldocs = sum [length [x | x <- d, x == w] | d <- ldocs]
+
+# Per-class smoothed word probabilities plus the smoothing floor.
+nbLabelEntry lab docs labels = let ldocs = [d | [d, l] <- zip docs labels, l == lab]; totalW = sum [length d | d <- ldocs]; vCount = length (nbVocab docs) in {"floor" => 1.0 / (to_f totalW + to_f vCount), "probs" => dict_from [[w, (to_f (nbWordCount w ldocs) + 1.0) / (to_f totalW + to_f vCount)] | w <- nbVocab docs]}
+
+nbWordProbs docs labels = dict_from [[l, nbLabelEntry l docs labels] | l <- mlSortUniq labels]
+
+nbTrain docs labels = {"prior" => nbPriors labels, "words" => nbWordProbs docs labels}
+
+nbLogWord entry w = if entry["probs"].has_key? w then mlLn entry["probs"][w] else mlLn entry["floor"]
+
+# Log-posterior score of a class for a bag of words (prior + word logs).
+nbScore model lab words = mlLn model["prior"][lab] + sum [nbLogWord model["words"][lab] w | w <- words]
+
+nbBetterLab a b = if a[0] > b[0] then true else if a[0] < b[0] then false else a[1] < b[1]
+
+nbClassify model words = let labs = model["prior"].keys; scored = mlSortCmp nbBetterLab [[nbScore model l words, l] | l <- labs] in (head scored)[1]
+
+# Classify a batch of documents.
+nbClassifyDocs model docs = [nbClassify model words | words <- docs]
+
+# Log-score margin between the best and second-best class (confidence).
+nbMargin model words = let labs = model["prior"].keys; scored = mlSortCmp nbBetterLab [[nbScore model l words, l] | l <- labs] in if length scored < 2 then (head scored)[0] + 1000000000.0 else scored[0][0] - scored[1][0]
+
+# ---------------------------------------------------------------------------
+# linear regression by gradient descent
+# ---------------------------------------------------------------------------
+
+# Model: {"slope" => m, "intercept" => b}; batch gradient descent on MSE.
+# The iteration runs through foldl so large iteration counts are safe.
+lrFit xs ys lr iters = let fin = foldl { |st, i| lrStep xs ys lr st } [0.0, 0.0] [i | i <- 0..iters - 1] in {"slope" => fin[0], "intercept" => fin[1]}
+
+lrStep xs ys lr st = [st[0] - lr * lrGradM xs ys st[0] st[1], st[1] - lr * lrGradB xs ys st[0] st[1]]
+
+lrGradM xs ys m b = 2.0 * to_f (sum [x * (m * x + b - y) | [x, y] <- zip xs ys]) / to_f (length xs)
+
+lrGradB xs ys m b = 2.0 * to_f (sum [m * x + b - y | [x, y] <- zip xs ys]) / to_f (length xs)
+
+lrPredict model x = model["slope"] * x + model["intercept"]
+
+lrMse model xs ys = to_f (sum [(lrPredict model x - y) * (lrPredict model x - y) | [x, y] <- zip xs ys]) / to_f (length xs)
+
+# R-squared of the fit; 1.0 when ys has no variance.
+lrR2 model xs ys = let my = to_f (sum ys) / to_f (length ys); varY = to_f (sum [(y - my) * (y - my) | y <- ys]) / to_f (length ys) in if varY == 0.0 then 1.0 else 1.0 - lrMse model xs ys / varY
+
+# Root mean squared error.
+lrRmse model xs ys = sqrt (lrMse model xs ys)
+
+# ---------------------------------------------------------------------------
+# logistic regression by gradient descent (two features plus bias)
+# ---------------------------------------------------------------------------
+
+# Model: {"b" => b, "w0" => w0, "w1" => w1}; p = sigmoid(b + w0*x0 + w1*x1).
+# The iteration runs through foldl so large iteration counts are safe.
+lgFit xs ys lr iters = let fin = foldl { |st, i| lgStep xs ys lr st } [0.0, 0.0, 0.0] [i | i <- 0..iters - 1] in {"b" => fin[0], "w0" => fin[1], "w1" => fin[2]}
+
+lgStep xs ys lr st = [st[0] - lr * lgGradB xs ys st[0] st[1] st[2], st[1] - lr * lgGrad0 xs ys st[0] st[1] st[2], st[2] - lr * lgGrad1 xs ys st[0] st[1] st[2]]
+
+# Sigmoid for the logistic model (alias of the shared mlSigmoid).
+lgSigmoid z = mlSigmoid z
+
+lgProbRow row b w0 w1 = mlSigmoid (b + w0 * row[0] + w1 * row[1])
+
+lgGradB xs ys b w0 w1 = to_f (sum [lgProbRow row b w0 w1 - y | [row, y] <- zip xs ys]) / to_f (length xs)
+
+lgGrad0 xs ys b w0 w1 = to_f (sum [row[0] * (lgProbRow row b w0 w1 - y) | [row, y] <- zip xs ys]) / to_f (length xs)
+
+lgGrad1 xs ys b w0 w1 = to_f (sum [row[1] * (lgProbRow row b w0 w1 - y) | [row, y] <- zip xs ys]) / to_f (length xs)
+
+lgPredict model x = if lgProbRow x model["b"] model["w0"] model["w1"] >= 0.5 then 1 else 0
+
+lgPredictProb model x = lgProbRow x model["b"] model["w0"] model["w1"]
+
+# Fraction of correctly classified rows (0/1 labels).
+lgAccuracy model xs ys = to_f (length [1 | [x, y] <- zip xs ys, lgPredict model x == y]) / to_f (length ys)
+
+# Mean cross-entropy loss of the model on the data.
+lgLoss model xs ys = 0.0 - to_f (sum [y * mlLn (lgPredictProb model x) + (1.0 - to_f y) * mlLn (1.0 - lgPredictProb model x) | [x, y] <- zip xs ys]) / to_f (length xs)
+
+# ---------------------------------------------------------------------------
+# confusion matrix, accuracy, precision/recall, seeded train/test split
+# ---------------------------------------------------------------------------
+
+# One-vs-rest cell for a single class.
+cmCell preds actuals c = let tp = length [1 | [p, a] <- zip preds actuals, p == c && a == c]; fp = length [1 | [p, a] <- zip preds actuals, p == c && !(a == c)]; fn = length [1 | [p, a] <- zip preds actuals, !(p == c) && a == c] in {"tp" => tp, "fp" => fp, "fn" => fn, "tn" => length preds - tp - fp - fn}
+
+cmBuild preds actuals classes = dict_from [[c, cmCell preds actuals c] | c <- classes]
+
+cmAccuracy preds actuals = to_f (length [1 | [p, a] <- zip preds actuals, p == a]) / to_f (length actuals)
+
+cmPrecision cell = let d = cell["tp"] + cell["fp"] in if d == 0 then 0.0 else to_f cell["tp"] / to_f d
+
+cmRecall cell = let d = cell["tp"] + cell["fn"] in if d == 0 then 0.0 else to_f cell["tp"] / to_f d
+
+cmF1 cell = let p = cmPrecision cell; r = cmRecall cell in if p + r == 0.0 then 0.0 else 2.0 * p * r / (p + r)
+
+cmPrecisionRecall cm class = {"precision" => cmPrecision cm[class], "recall" => cmRecall cm[class], "f1" => cmF1 cm[class]}
+
+# Deterministic split: shuffle indices with the LCG, take the first
+# floor(n * frac) as training, the rest as test.
+mlSplit data frac seed = let n = length data; idxs = mlShufIdx seed n; nTrain = floor (to_f n * frac) in {"train" => [data[i] | i <- take nTrain idxs], "test" => [data[i] | i <- drop nTrain idxs]}

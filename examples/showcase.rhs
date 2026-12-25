@@ -1,0 +1,49 @@
+-- Raskell showcase: one program exercising the stdlib packages together.
+-- Pure and deterministic: same output on the VM and the native compiler.
+
+import ../stdlib/term
+import ../stdlib/random
+import ../stdlib/binary
+import ../stdlib/stats
+import ../stdlib/math
+import ../stdlib/matrix
+
+section title = puts (fgCyan ("== " ++ title ++ " =="))
+
+section "random"
+seed = advance 2026
+puts (randInt seed 1 1000)
+puts (shuffle seed [1, 2, 3, 4, 5, 6])
+puts (dice seed 3 6)
+puts (choice seed ["alpha", "beta", "gamma"])
+
+section "stats"
+xs = [4, 8, 15, 16, 23, 42]
+puts (summarize xs)
+puts (linreg [1, 2, 3, 4] [2, 4, 6, 8])
+puts (sprintf "correlation: %.4f" (correlation [1, 2, 3, 4] [2, 4, 6, 8]))
+
+section "math"
+puts (sprintf "sqrt 2 = %.10f" (sqrt 2.0))
+puts (sprintf "fib(80) = %d" (fibonacci 80))
+puts (primesUpTo 50)
+
+section "matrix"
+a = [[1, 2], [3, 4]]
+b = [[5, 6], [7, 8]]
+puts (mat_transpose a)
+puts (mat_mul a b)
+puts (det2 a)
+sm = softmax [1.0, 2.0, 3.0]
+puts (sprintf "softmax: %.4f %.4f %.4f" sm[0] sm[1] sm[2])
+
+section "binary"
+payload = fromStr "raskell"
+framed = frameBytes payload
+puts framed
+puts (toStr (unframeBytes framed)[0])
+puts (hexDump (fromStr "hi"))
+
+section "term"
+puts (bar "score" 42 50 20)
+puts (numbered ["one", "two", "three"])

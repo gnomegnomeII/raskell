@@ -1,0 +1,163 @@
+import ../../stdlib/text
+import ../../stdlib/encoding
+
+# Golden test for the Text and Encoding stdlib packages.
+# Every function gets at least one deterministic case. Floats go through
+# sprintf for stable decimals. Strings with newline escapes are bound to
+# names first (newline escapes misparse in non-final argument position).
+
+# ---- txLevenshtein
+puts (txLevenshtein "kitten" "sitting")
+puts (txLevenshtein "same" "same")
+puts (txLevenshtein "abc" "")
+puts (txLevenshtein "" "abc")
+puts (txLevenshtein "" "")
+puts (txLevenshtein "abc" "abd")
+puts (txLevenshtein "kitten" "sitting")
+
+# ---- txLevenshteinRatio
+puts (sprintf "%.4f" (txLevenshteinRatio "kitten" "sitting"))
+puts (sprintf "%.4f" (txLevenshteinRatio "same" "same"))
+puts (sprintf "%.4f" (txLevenshteinRatio "" ""))
+
+# ---- txSoundex
+puts (txSoundex "Robert")
+puts (txSoundex "Rupert")
+puts (txSoundex "Smith")
+puts (txSoundex "Gauss")
+puts (txSoundex "Euler")
+puts (txSoundex "Washington")
+puts ("[" ++ txSoundex "" ++ "]")
+
+# ---- n-grams
+puts (txNgrams 2 ["a", "b", "c"])
+puts (txNgrams 3 ["a", "b", "c", "d"])
+puts (txNgrams 4 ["a", "b"])
+puts (txNgrams 1 ["a", "b"])
+puts (txBigrams ["x", "y", "z"])
+puts (txBigrams ["solo"])
+
+# ---- word statistics
+puts (txWordFreq "the quick the lazy the")
+puts (txTopWords "the quick the lazy the" 2)
+puts (txTopWords "aa bb cc" 2)
+puts (txTopWords "" 3)
+puts (txTopWords "one two three" 0)
+puts (txWordFreq "")
+
+# ---- casing / cleanup
+puts (txCamel "hello world foo")
+puts (txCamel "hello_world-foo-bar")
+puts ("[" ++ txCamel "" ++ "]")
+puts (txCamel "single")
+puts (txSnake "Hello World")
+puts (txKebab "Hello World Foo")
+puts (txTitle "hello world")
+puts (txSwapCase "Hello World")
+puts (txSwapCase "abc 123")
+puts (txAlphaOnly "ab1-2 cd!")
+puts (txAlphaOnly "")
+wsSample = "  a   b\tc\n d "
+puts (txCollapseWs wsSample)
+puts (txCollapseWs "already clean")
+
+# ---- wrapping / padding
+puts (txWrap "The quick brown fox jumps" 10)
+puts (txWrap "short" 20)
+puts (txWrap "" 10)
+puts (txWrap "supercalifragilistic expialidocious" 10)
+puts (txWrap "exact fit" 9)
+puts ("[" ++ txJustCenter "ab" 8 ++ "]")
+puts ("[" ++ txJustLeft "ab" 6 ++ "]")
+puts ("[" ++ txJustRight "ab" 6 ++ "]")
+puts ("[" ++ txJustCenter "abc" 7 ++ "]")
+puts ("[" ++ txJustLeft "toolong" 3 ++ "]")
+puts ("[" ++ txJustRight "" 4 ++ "]")
+
+# ---- predicates / word order
+puts (txCountVowels "Hello World")
+puts (txCountVowels "xyz")
+puts (txIsPalindrome "racecar")
+puts (txIsPalindrome "A man, a plan, a canal: Panama")
+puts (txIsPalindrome "hello")
+puts (txReverseWords "the quick brown")
+
+# ---- ciphers
+puts (txRot13 "Hello, World!")
+puts (txRot13 (txRot13 "round trip"))
+puts (txCaesar "abc XYZ" 3)
+puts (txCaesar "abc" (0 - 1))
+puts (txCaesar "abc" 26)
+puts (txCaesar "abc" 0)
+puts (txVigenere "AttackAtDawn" "LEMON")
+puts (txVigenere "hello world" "key")
+
+# ---- misc text
+puts (txTruncate "hello world" 5 "...")
+puts (txTruncate "hi" 5 "...")
+puts (txTruncate "exact" 5 "...")
+puts (txTruncate "abc" 0 "...")
+puts (txCharsFreq "aabbcc")
+puts (txCharsFreq "x")
+puts (txFirstUniqueChar "aabbccd")
+puts (txFirstUniqueChar "aabb")
+puts (txFirstUniqueChar "")
+puts (txSentences "One two. Three four! Five six? Done")
+puts (txSentences "No terminator")
+puts (txSentences "Wait? What.  Really! Done")
+puts (txSentences "")
+
+# ---- encUrlEncode / encUrlDecode
+puts (encUrlEncode "hello world")
+puts (encUrlEncode "a-b_c.d~e+f/g?h=i&j")
+puts (encUrlEncode "Safe-OK_1.2~3")
+puts (encUrlDecode "hello%20world")
+puts (encUrlDecode "100%25+%41")
+puts (encUrlDecode "bad%zz")
+puts ("[" ++ encUrlDecode "" ++ "]")
+urlRt = "cafe? na?ve + more=x&y"
+puts (encUrlDecode (encUrlEncode urlRt))
+puts (encUrlDecode (encUrlEncode "plain"))
+
+# ---- encHtmlEscape / encHtmlUnescape
+puts (encHtmlEscape "<a href=\"x\">A & B</a> 'q'")
+puts (encHtmlUnescape "&lt;b class=&quot;c&quot;&gt;Hi &amp; bye&lt;/b&gt;")
+puts (encHtmlEscape "plain text")
+htmlRt = "<p>5 < 6 & 7 > 2</p>"
+puts (encHtmlUnescape (encHtmlEscape htmlRt))
+
+# ---- encBase32 (RFC 4648 vectors)
+puts (encBase32 "f")
+puts (encBase32 "foo")
+puts (encBase32 "foob")
+puts (encBase32 "fooba")
+puts (encBase32 "foobar")
+puts ("[" ++ encBase32 "" ++ "]")
+puts (encBase32 "hello world")
+
+# ---- encRot13 / encCaesar / encXorCipher
+puts (encRot13 "Hello, World!")
+puts (encRot13 (encRot13 "abc"))
+puts (encCaesar "xyz" 1)
+puts (encXorCipher "Hello" "!!!")
+puts (encXorCipher (encXorCipher "Hello" "!!!") "!!!")
+puts (encXorCipher "abc" "")
+
+# ---- encMorseEncode
+puts (encMorseEncode "SOS")
+puts (encMorseEncode "Raskell 2.0")
+puts (encMorseEncode "0123456789")
+puts (encMorseEncode "abc-def")
+
+# ---- run length
+puts (encRunLengthEncode "aaab")
+puts (encRunLengthEncode "aabba")
+puts (encRunLengthEncode "abc")
+puts ("[" ++ encRunLengthEncode "" ++ "]")
+puts (encRunLengthDecode "3a1b")
+puts (encRunLengthDecode "2a2b1a")
+puts ("[" ++ encRunLengthDecode "" ++ "]")
+rleRt = "zzzaaab"
+puts (encRunLengthDecode (encRunLengthEncode rleRt))
+rleRt2 = "aabbcccd"
+puts (encRunLengthDecode (encRunLengthEncode rleRt2))

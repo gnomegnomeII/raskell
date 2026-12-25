@@ -1,0 +1,333 @@
+module Compress
+
+# A compression and checksum toolkit for the Raskell standard library.
+#
+# Three families live here:
+#
+#   * run-length encoding (rle*): collapse repeated elements into
+#     [value, count] pairs, with both a list form and a compact string
+#     form ("a3b2" style, with explicit counts);
+#   * Huffman coding (huf*): build a frequency-ordered binary tree,
+#     derive canonical bit codes, encode/decode text, and report the
+#     compression ratio;
+#   * checksums (crc16, checksumSum): a bitwise CRC-16 over byte values
+#     (polynomial 0x1021, the CCITT polynomial, zero initial value, so
+#     "123456789" checks out to 0x31C3) plus a simple 16-bit sum.
+#
+# Trees are dicts: leaves are {"c": char, "f": freq, "l": nil, "r": nil,
+# "i": serial} and internal nodes carry {"c": "", "f": total, "l": left,
+# "r": right, "i": serial}. The serial makes every merge order fully
+# deterministic: the two smallest nodes are always picked by (freq, char,
+# serial), so both engines build bit-identical trees.
+#
+# Every top-level name is prefixed with rle, huf, crc, checksum, hamming,
+# or parity (the last three families are the checksum helpers named after
+# their algorithm). All bodies are single-line expressions so the module
+# parses identically under the GHC VM and the C compiler.
+
+# ---------------------------------------------------------------------------
+# Run-length encoding
+# ---------------------------------------------------------------------------
+
+# rleGroups folds a list of values into [value, count] pairs in input
+# order (the fold accumulates newest-first, then reverses).
+rleGroups xs = reverse (foldl { |acc, x| if length acc == 0 then [[x, 1]] else (if (head acc)[0] == x then [[x, (head acc)[1] + 1]] ++ tail acc else [[x, 1]] ++ acc) } [] xs)
+
+# rleEncode collapses a string into [char, count] pairs.
+rleEncode s = rleGroups [c | c <- s]
+
+# rleEncodeList collapses any list of values into [value, count] pairs.
+rleEncodeList xs = rleGroups xs
+
+# rleEncodeS renders a string in compact "a3b2" form: each group becomes
+# its character followed by its (explicit) count.
+rleEncodeS s = join [g[0] ++ to_s g[1] | g <- rleEncode s] ""
+
+# rleEncodeListS renders a value list in the same compact form; values are
+# stringified first.
+rleEncodeListS xs = join [to_s g[0] ++ to_s g[1] | g <- rleEncodeList xs] ""
+
+# rleDecodeList expands [value, count] pairs back into a flat list.
+rleDecodeList pairs = foldl { |acc, g| acc ++ [g[0] | x <- 1..g[1]] } [] pairs
+
+# rleDecodeListS expands a compact-encoded string back to a value list by
+# splitting on the digit/letter boundary; values stay strings.
+rleDecodeListS s = rleDecodeSGo s
+
+# rleDigits collects the leading run of digit characters from a string.
+rleDigits s = if length s > 0 then (if s[0] >= "0" then (if s[0] <= "9" then s[0] ++ rleDigits (substring s 1 (length s)) else "") else "") else ""
+
+# rleDecodeSGo parses "a3b2" style input: one character, then its digit
+# run, repeated. Empty input decodes to the empty string.
+rleDecodeSGo s = if length s == 0 then "" else (let ch = s[0], run = rleDigits (substring s 1 (length s)), n = to_i run, rest = substring s (1 + length run) in (join [ch | x <- 1..n] "") ++ rleDecodeSGo rest)
+
+# rleDecodeS expands a compact-encoded string back into a string.
+rleDecodeS s = rleDecodeSGo s
+
+# rleExpandOne is the per-group expansion used by list decoders.
+rleExpandOne g = [g[0] | x <- 1..g[1]]
+
+# rleSize is the compressed size (group count) of a value list.
+rleSize xs = length (rleEncodeList xs)
+
+# rleRatio is compressed/original for a value list (lower is better).
+rleRatio xs = if length xs == 0 then 0.0 else to_f (rleSize xs) / to_f (length xs)
+
+# ---------------------------------------------------------------------------
+# Huffman: frequencies and tree building
+# ---------------------------------------------------------------------------
+
+# hufCharList splits a string into its characters (foldl cannot walk
+# strings directly in Raskell).
+hufCharList text = [c | c <- text]
+
+# hufFreqs counts character frequencies into a dict.
+hufFreqs text = foldl { |acc, c| if c in acc.keys then merge acc (dict_from [[c, acc[c] + 1]]) else merge acc (dict_from [[c, 1]]) } (dict_from []) (hufCharList text)
+
+# hufFreqOf reads one character's frequency (0 when absent).
+hufFreqOf text c = let fs = hufFreqs text in if c in fs.keys then fs[c] else 0
+
+# hufDistinct lists the distinct characters in first-appearance order.
+hufDistinct text = foldl { |acc, c| if c in acc then acc else acc ++ [c] } [] (hufCharList text)
+
+# hufLeafNodes turns the frequency table into leaf node dicts, each with
+# a serial equal to its first-appearance index.
+hufLeafNodes text = let cs = hufDistinct text, fs = hufFreqs text in [{"c": cs[k], "f": fs[cs[k]], "l": nil, "r": nil, "i": k} | k <- 0..length cs - 1]
+
+# hufSortNodes orders nodes by (frequency, char, serial) — a total order,
+# so merges are deterministic on every engine.
+hufSortNodes nodes = sort_by(\nd -> [nd["f"], nd["c"], nd["i"]], nodes)
+
+# hufMergeLoop repeatedly merges the two smallest nodes until one tree
+# remains. Merged nodes get increasing serials (starting at 1000000) so
+# they never tie with leaves.
+hufMergeLoop nodes serial = if length nodes <= 1 then head nodes else (let a = nodes[0], b = nodes[1], m = {"f": a["f"] + b["f"], "c": "", "l": a, "r": b, "i": serial} in hufMergeLoop (hufSortNodes ([m] ++ drop 2 nodes)) (serial + 1))
+
+# hufBuild text builds the Huffman tree for a string.
+hufBuild text = hufMergeLoop (hufSortNodes (hufLeafNodes text)) 1000000
+
+# hufIsLeaf is true for leaf nodes.
+hufIsLeaf nd = nd["l"] == nil
+
+# hufTreeFreq is the total frequency stored at the tree root.
+hufTreeFreq t = t["f"]
+
+# ---------------------------------------------------------------------------
+# Huffman: codes, encoding, decoding
+# ---------------------------------------------------------------------------
+
+# hufCodesGo walks the tree, threading the accumulated code dict; a leaf
+# reached with an empty prefix (single-symbol text) gets the code "0".
+hufCodesGo nd pre acc = if hufIsLeaf nd then merge acc (dict_from [[nd["c"], (if pre == "" then "0" else pre)]]) else hufCodesGo nd["r"] (pre ++ "1") (hufCodesGo nd["l"] (pre ++ "0") acc)
+
+# hufCodes t returns the char -> bit-string code dictionary.
+hufCodes t = hufCodesGo t "" (dict_from [])
+
+# hufCodeOf reads one character's code from the dictionary.
+hufCodeOf t c = let cd = hufCodes t in cd[c]
+
+# hufEncode turns text into a bit string using the tree's codes.
+hufEncode text t = let cd = hufCodes t in join [cd[c] | c <- text] ""
+
+# hufDecodeGo walks the bit string down the tree. A leaf emits its
+# character immediately (even when the bits run out right there) and the
+# walk restarts at the root; an internal node consumes one bit and
+# descends left ("0") or right ("1").
+hufDecodeGo bits nd root acc = if hufIsLeaf nd then (let acc2 = acc ++ [nd["c"]] in hufDecodeGo bits root root acc2) else (if length bits == 0 then acc else (if bits[0] == "0" then hufDecodeGo (drop 1 bits) nd["l"] root acc else hufDecodeGo (drop 1 bits) nd["r"] root acc))
+
+# hufDecode turns a bit string back into text. A single-symbol tree (root
+# is a leaf) emits one character per bit, since its code is the one-bit
+# placeholder "0".
+hufDecode bits t = if hufIsLeaf t then join [t["c"] | x <- bits] "" else join (hufDecodeGo bits t t []) ""
+
+# hufSizeBits is the encoded length in bits.
+hufSizeBits text t = length (hufEncode text t)
+
+# hufOriginalBits is the uncompressed size in bits (8 per character).
+hufOriginalBits text = length text * 8
+
+# hufRatio is compressed bits over original bits; below 1 means the tree
+# saved space.
+hufRatio text t = to_f (hufSizeBits text t) / to_f (hufOriginalBits text)
+
+# hufSavedBits is how many bits the tree saves over raw bytes.
+hufSavedBits text t = hufOriginalBits text - hufSizeBits text t
+
+# hufAvgCodeLen is the average code length in bits per character.
+hufAvgCodeLen text t = to_f (hufSizeBits text t) / to_f (length text)
+
+# hufEntropyLower is the Shannon entropy bound (bits/char) of the text's
+# frequency distribution, computed with the log2 series below.
+hufEntropyLower text = let fs = hufFreqs text, total = sum [fs[c] | c <- fs.keys] in 0.0 - sum [to_f fs[c] / to_f total * hufLog2 (to_f fs[c] / to_f total) | c <- fs.keys]
+
+# hufLog2 computes log2 via the natural-log series halving trick.
+hufLog2 x = hufLn x / 0.6931471805599453
+
+# hufLn computes ln x for x > 0 using atanh-series acceleration.
+hufLn x = if x <= 0.0 then 0.0 else (let y = (x - 1.0) / (x + 1.0) in 2.0 * y * hufLnTerms y 1 1.0)
+
+# hufLnTerms sums the atanh series: ln x = 2 * sum y^(2k+1) / (2k+1).
+hufLnTerms y n term = if n >= 40 then 0.0 else term + hufLnTerms y (n + 1) (term * y * y * to_f (2 * n - 1) / to_f (2 * n + 1))
+
+# ---------------------------------------------------------------------------
+# CRC-16 (polynomial 0x1021, zero init — check value 0x31C3)
+# ---------------------------------------------------------------------------
+
+# crc16Poly is the CCITT polynomial 0x1021 in decimal.
+crc16Poly = 4129
+
+# crc16Mask is 0xFFFF.
+crc16Mask = 65535
+
+# crc16TopBit is 0x8000, the bit shifted out at each step.
+crc16TopBit = 32768
+
+# crc16ByteGo runs n shift-xor rounds over crc.
+crc16ByteGo crc n = if n == 0 then crc else crc16ByteGo (if (crc & crc16TopBit) == 0 then (crc * 2) % 65536 else ((crc * 2) ^ crc16Poly) % 65536) (n - 1)
+
+# crc16Byte folds one byte value into the running CRC.
+crc16Byte crc b = crc16ByteGo ((crc ^ (b * 256)) % 65536) 8
+
+# crc16 computes the CRC-16 of a list of byte values (character codes).
+crc16 bytes = foldl { |crc, b| crc16Byte crc b } 0 bytes
+
+# crc16Str computes the CRC-16 of a string.
+crc16Str s = crc16 [ord c | c <- s]
+
+# crc16Hex renders the CRC as four lowercase hex digits.
+crc16Hex bytes = sprintf "%04x" (crc16 bytes)
+
+# crc16StrHex renders the string CRC as four lowercase hex digits.
+crc16StrHex s = sprintf "%04x" (crc16Str s)
+
+# checksumSum is the 16-bit wraparound sum of byte values.
+checksumSum bytes = (sum bytes) % 65536
+
+# checksumSumStr is the same over a string's character codes.
+checksumSumStr s = checksumSum [ord c | c <- s]
+
+# checksumXor is the bitwise XOR of all byte values (a weaker cousin).
+checksumXorGo xs acc = if length xs == 0 then acc else checksumXorGo (drop 1 xs) (acc ^ (head xs))
+
+# checksumXor is the fold-XOR of a byte list.
+checksumXor xs = checksumXorGo xs 0
+
+# checksumXorStr is the fold-XOR of a string's character codes.
+checksumXorStr s = checksumXor [ord c | c <- s]
+
+# ---------------------------------------------------------------------------
+# Combined helpers
+# ---------------------------------------------------------------------------
+
+# rleHufRatio compares RLE and Huffman compressed sizes for a string.
+rleHufRatio s t = to_f (length (rleEncode s)) / to_f (hufSizeBits s t)
+
+# hufRoundTrip encodes then decodes; the result should equal the input.
+hufRoundTrip text = hufDecode (hufEncode text (hufBuild text)) (hufBuild text)
+
+# rleRoundTrip encodes then decodes a string in compact form.
+rleRoundTrip s = rleDecodeS (rleEncodeS s)
+
+# rleListRoundTrip encodes then decodes a value list.
+rleListRoundTrip xs = rleDecodeList (rleEncodeList xs)
+
+# crcSelfTest is true when the CRC-16 check value for "123456789" is
+# 0x31C3 (12739), the standard XMODEM/CCITT-zero-init check.
+crcSelfTest = crc16Str "123456789" == 12739
+
+# hufCodeWidths lists each distinct character with its code length.
+hufCodeWidths text t = [[c, length (hufCodes t)[c]] | c <- hufDistinct text]
+# ---------------------------------------------------------------------------
+# Tree introspection
+# ---------------------------------------------------------------------------
+
+# hufTreeDepth is the height of the tree (leaves at depth 0).
+hufTreeDepth t = if hufIsLeaf t then 0 else (let ld = hufTreeDepth t["l"], rd = hufTreeDepth t["r"] in (if ld > rd then ld else rd) + 1)
+
+# hufLeafCount counts the leaves of the tree.
+hufLeafCountGo t acc = if hufIsLeaf t then acc + 1 else hufLeafCountGo t["l"] (hufLeafCountGo t["r"] acc)
+
+# hufLeafCount is the number of leaf nodes.
+hufLeafCount t = hufLeafCountGo t 0
+
+# hufNodeCount counts every node, leaves included.
+hufNodeCount t = if hufIsLeaf t then 1 else hufNodeCount t["l"] + hufNodeCount t["r"] + 1
+
+# hufLeavesOf lists the leaf nodes in in-order traversal.
+hufLeavesOf t = if hufIsLeaf t then [t] else hufLeavesOf t["l"] ++ hufLeavesOf t["r"]
+
+# hufLeafChars lists the character of every leaf, in in-order traversal.
+hufLeafChars t = [nd["c"] | nd <- hufLeavesOf t]
+
+# hufCodeLengths lists [char, code-length] pairs for every distinct
+# character of the text.
+hufCodeLengths text t = [[c, length (hufCodes t)[c]] | c <- hufDistinct text]
+
+# hufWeightedBits sums (frequency * code length) over the text — the same
+# total as hufSizeBits, computed from the code table instead of the text.
+hufWeightedBitsGo text t i acc = if i >= length text then acc else hufWeightedBitsGo text t (i + 1) (acc + length (hufCodes t)[text[i]])
+
+# hufWeightedBits is the total encoded size in bits via the code table.
+hufWeightedBits text t = hufWeightedBitsGo text t 0 0
+
+# hufIsFullTree is true when every node has zero or two children.
+hufIsFullGo t = if hufIsLeaf t then true else hufIsFullGo t["l"] && hufIsFullGo t["r"]
+
+# hufIsFullTree checks the Huffman shape invariant.
+hufIsFullTree t = hufIsFullGo t
+
+# hufInternalCount counts the internal (merge) nodes.
+hufInternalCount t = if hufIsLeaf t then 0 else hufInternalCount t["l"] + hufInternalCount t["r"] + 1
+
+# ---------------------------------------------------------------------------
+# RLE extras
+# ---------------------------------------------------------------------------
+
+# rleGroupChars lists the values of the encoded groups.
+rleGroupChars s = [g[0] | g <- rleEncode s]
+
+# rleGroupSizes lists the run lengths of the encoded groups.
+rleGroupSizes s = [g[1] | g <- rleEncode s]
+
+# rleRunCount is the number of groups (the compressed size).
+rleRunCount s = length (rleEncode s)
+
+# rleLongestRunGo2 walks the group list directly, tracking the max run.
+rleLongestRunGo2 groups best = if length groups == 0 then best else (if (head groups)[1] > best then rleLongestRunGo2 (tail groups) (head groups)[1] else rleLongestRunGo2 (tail groups) best)
+
+# rleLongestRun is the length of the longest run.
+rleLongestRun s = rleLongestRunGo2 (rleEncode s) 0
+
+# rleIsCompressed is true when the run count beats the raw length.
+rleIsCompressed s = rleRunCount s < length s
+
+# rleCompressionGain is raw length minus compressed group count.
+rleCompressionGain s = length s - rleRunCount s
+
+# ---------------------------------------------------------------------------
+# Checksum extras
+# ---------------------------------------------------------------------------
+
+# crc16Continue keeps folding more bytes into a running CRC.
+crc16Continue crc bytes = foldl { |c, b| crc16Byte c b } crc bytes
+
+# crc16OfStrings concatenates the strings then CRCs the result.
+crc16OfStrings ss = crc16Str (join ss "")
+
+# hammingWeightGo counts the set bits of n.
+hammingWeightGo n acc = if n == 0 then acc else hammingWeightGo (n >> 1) (acc + (n & 1))
+
+# hammingWeight is the population count of a non-negative integer.
+hammingWeight n = hammingWeightGo n 0
+
+# parityBit is the even-parity bit of a byte list's XOR fold.
+parityBit bytes = hammingWeight (checksumXor bytes) % 2
+
+# parityBitStr is the same over a string.
+parityBitStr s = parityBit [ord c | c <- s]
+
+# checksumWidth reports the bit width needed for the sum.
+checksumWidthGo n acc = if n == 0 then acc else checksumWidthGo (n >> 1) (acc + 1)
+
+# checksumWidth is the number of significant bits of a byte list's sum.
+checksumWidth bytes = checksumWidthGo (sum bytes) 0

@@ -1,0 +1,100 @@
+module Templ
+
+# Minimal template rendering for Raskell (tag: tpl).
+#
+#   tplRender "{{name}}" vars        -- {{name}} interpolation; missing
+#                                      keys render as the empty string
+#   tplRenderStrict ...              -- missing keys throw instead
+#   tplLoop tpl item list vars       -- {{#each list}}...{{item}}...{{/each}}
+#   tplIf tpl cond vars              -- {{#if cond}}...{{/if}} (truthy =
+#                                      neither nil nor false)
+#   tplRenderAll tpl vars            -- one pass combining each/if/interpolation
+#   tplEscapeHtml s
+#
+# Templates are plain strings; rendering is string surgery driven by
+# index_of, so no special lexer support is needed. Nested {{#each}} blocks
+# with the same list name are not supported (first close token wins).
+# Item values must not themselves contain template syntax (tplRenderAll
+# would re-process them).
+#
+# Every top-level name is prefixed with `tpl`; all bodies are single-line
+# expressions.
+
+# ---------------------------------------------------------------- interpolation
+
+# tplRenderVal looks a name up; missing keys become "".
+tplRenderVal name vars = if vars.has_key?(name) then to_s vars.get(name) else ""
+
+# tplRenderMid resolves one {{name}} at position i and recurses.
+tplRenderMid tpl i vars = let needle = tpl.substring(i + 2) in if needle.index_of("}}") < 0 then tpl else tplRender (tpl.substring(0, i) ++ tplRenderVal needle.substring(0, needle.index_of("}}")) vars ++ needle.substring(needle.index_of("}}") + 2)) vars
+
+# tplRender substitutes every {{name}} in the template.
+tplRender tpl vars = let i = tpl.index_of("{{") in if i < 0 then tpl else tplRenderMid tpl i vars
+
+# tplRenderStrictVal throws on a missing key.
+tplRenderStrictVal name vars = if vars.has_key?(name) then to_s vars.get(name) else throw ("tpl: missing variable " ++ name)
+
+tplRenderStrictMid tpl i vars = let needle = tpl.substring(i + 2) in if needle.index_of("}}") < 0 then tpl else tplRenderStrict (tpl.substring(0, i) ++ tplRenderStrictVal needle.substring(0, needle.index_of("}}")) vars ++ needle.substring(needle.index_of("}}") + 2)) vars
+
+tplRenderStrict tpl vars = let i = tpl.index_of("{{") in if i < 0 then tpl else tplRenderStrictMid tpl i vars
+
+# ---------------------------------------------------------------- escaping
+
+tplEscapeHtml s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+
+# ---------------------------------------------------------------- truthiness
+
+# tplTruthy: everything except nil and false.
+tplTruthy v = !(v == nil || v == false)
+
+# ---------------------------------------------------------------- {{#if}}
+
+tplLookup vars name = vars.get(name)
+
+# tplIf renders the {{#if cond}} body when the condition is truthy.
+tplIf tpl condName vars = let tok = "{{#if " ++ condName ++ "}}"; i = tpl.index_of(tok) in if i < 0 then tpl else tplIfGo tpl i tok condName vars
+
+tplIfGo tpl i tok condName vars = let after = tpl.substring(i + length tok); j = after.index_of("{{/if}}") in if j < 0 then tpl else tplIfEnd tpl i after j condName vars
+
+tplIfEnd tpl i after j condName vars = let body = after.substring(0, j); tailStr = after.substring(j + 7) in tplIf (tpl.substring(0, i) ++ (if tplTruthy (tplLookup vars condName) then body else "") ++ tailStr) condName vars
+
+# ---------------------------------------------------------------- {{#each}}
+
+# tplItems returns the loop list, or [] when the key is missing/not a list.
+tplItems vars listName = let v = vars.get(listName) in if type_of v == "List" then v else []
+
+tplItemStr it = to_s it
+
+# tplLoop expands {{#each list}}...{{/each}} once per item; inside the
+# body {{itemName}} is replaced by the item (stringified) before the body
+# is rendered against the outer vars.
+tplLoop tpl itemName listName vars = let tok = "{{#each " ++ listName ++ "}}"; i = tpl.index_of(tok) in if i < 0 then tpl else tplLoopGo tpl i tok itemName listName vars
+
+tplLoopGo tpl i tok itemName listName vars = let after = tpl.substring(i + length tok); j = after.index_of("{{/each}}") in if j < 0 then tpl else tplLoopEnd tpl i after j itemName listName vars
+
+tplLoopEnd tpl i after j itemName listName vars = let body = after.substring(0, j); tailStr = after.substring(j + 9); loopItems = tplItems vars listName; itemTok = "{{" ++ itemName ++ "}}" in tplLoop (tpl.substring(0, i) ++ join "" [tplRender (body.replace(itemTok, tplItemStr it)) vars | it <- loopItems] ++ tailStr) itemName listName vars
+
+# ---------------------------------------------------------------- combined
+
+# tplRenderAllEach expands every {{#each list [item]}} block; without an
+# explicit item name the list name itself is the loop variable.
+tplRenderAllEach tpl vars = let i = tpl.index_of("{{#each ") in if i < 0 then tpl else tplAeGo tpl i vars
+
+tplAeGo tpl i vars = let needle = tpl.substring(i + 8); k = needle.index_of("}}") in if k < 0 then tpl else tplAeBody tpl i needle k vars
+
+tplAeBody tpl i needle k vars = let names = needle.substring(0, k).split(" "); listName = names[0]; itemName = if length names >= 2 then names[1] else listName; tok = "{{#each " ++ needle.substring(0, k) ++ "}}"; after = tpl.substring(i + length tok); j = after.index_of("{{/each}}") in if j < 0 then tpl else tplAeEnd tpl i after j itemName listName vars
+
+tplAeEnd tpl i after j itemName listName vars = let body = after.substring(0, j); tailStr = after.substring(j + 9); loopItems = tplItems vars listName; itemTok = "{{" ++ itemName ++ "}}" in tplRenderAllEach (tpl.substring(0, i) ++ join "" [tplRenderAllEach (body.replace(itemTok, tplItemStr it)) vars | it <- loopItems] ++ tailStr) vars
+
+# tplRenderAllIfs expands every {{#if cond}} block (innermost text order:
+# first block first, then recursion).
+tplRenderAllIfs tpl vars = let i = tpl.index_of("{{#if ") in if i < 0 then tpl else tplAiGo tpl i vars
+
+tplAiGo tpl i vars = let needle = tpl.substring(i + 6); k = needle.index_of("}}") in if k < 0 then tpl else tplAiBody tpl i needle k vars
+
+tplAiBody tpl i needle k vars = let condName = needle.substring(0, k); after = tpl.substring(i + k + 8); j = after.index_of("{{/if}}") in if j < 0 then tpl else tplAiEnd tpl i after j condName vars
+
+tplAiEnd tpl i after j condName vars = let body = after.substring(0, j); tailStr = after.substring(j + 7) in tplRenderAllIfs (tpl.substring(0, i) ++ (if tplTruthy (tplLookup vars condName) then body else "") ++ tailStr) vars
+
+# tplRenderAll runs each-blocks, then if-blocks, then interpolation.
+tplRenderAll tpl vars = tplRender (tplRenderAllIfs (tplRenderAllEach tpl vars) vars) vars

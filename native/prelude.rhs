@@ -61,3 +61,34 @@ sortDesc xs = reverse (sort xs)
 padLeft n s = if length s < n then spaces (n - length s) ++ s else s
 padRight n s = if length s < n then s ++ spaces (n - length s) else s
 spaces n = join (repeat n " ")
+trimStart s = if length s == 0 then "" else let c = s.substring(0, 1) in if c == " " || c == "\t" || c == "\n" || c == "\r" then trimStart s.substring(1) else s
+trimEnd s = if length s == 0 then "" else let c = s.substring(length s - 1) in if c == " " || c == "\t" || c == "\n" || c == "\r" then trimEnd s.substring(0, length s - 1) else s
+isBlank s = trimStart s == ""
+firstOr xs d = if length xs == 0 then d else head xs
+lastOr xs d = if length xs == 0 then d else last xs
+at xs i d = if i < 0 || i >= length xs then d else xs[i]
+dropLast n xs = if length xs <= n then [] else take (length xs - n) xs
+invert d = dict_from [[v, k] | [k, v] <- d.to_a()]
+has xs x = x in xs
+round2 x = roundTo 2 x
+degrees r = r * 180.0 / 3.141592653589793
+radians d = d * 3.141592653589793 / 180.0
+repeatStr s n = if n <= 0 then "" else s ++ repeatStr s (n - 1)
+wordCount s = length (words s)
+titleCase s = if length s == 0 then "" else (s.substring(0, 1).upcase()) ++ s.substring(1).downcase()
+groupConsecutive xs = groupConcGo xs [] []
+groupConcGo [] [] out = reverse out
+groupConcGo [] cur out = reverse ([cur] ++ out)
+groupConcGo [x, ...rest] cur out = if length cur == 0 then groupConcGo rest [x] out else if (head cur) == x then groupConcGo rest (cur ++ [x]) out else groupConcGo rest [x] ([cur] ++ out)
+uniqueBy f xs = uniqueByGo f xs []
+uniqueByGo f [] seen = []
+uniqueByGo f [x, ...rest] seen = if (f x) in seen then uniqueByGo f rest seen else [x] ++ uniqueByGo f rest (seen ++ [f x])
+intersect xs ys = [x | x <- xs, x in ys]
+difference xs ys = [x | x <- xs, !(x in ys)]
+isSubset xs ys = all { |x| x in ys } xs
+allDifferent xs = length (uniq xs) == length xs
+exclaim s = s ++ "!"
+plural n s = s ++ (if n == 1 then "" else "s")
+safeDiv a b = if b == 0 then 0 else a / b
+safeMod a b = if b == 0 then 0 else a % b
+tab n = spaces (n * 2)

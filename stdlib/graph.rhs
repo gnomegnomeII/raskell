@@ -1,0 +1,249 @@
+module Graph
+
+# Graph algorithms in pure Raskell. A graph is a dict mapping each node
+# to its list of neighbors; the weighted variants keep a separate dict
+# of edge weights keyed "u|v" (either direction is accepted). Every
+# function body is a single line and every traversal is deterministic:
+# nodes are visited in sorted order and ties are broken by node name.
+
+# ---------------------------------------------------------------------------
+# construction and inspection
+# ---------------------------------------------------------------------------
+
+# Canonical key for an edge in the weights dict.
+gWKey u v = to_s u ++ "|" ++ to_s v
+
+# Weight of u-v if present in either direction, else nil.
+gWGet weights u v = if weights.has_key? (gWKey u v) then weights[gWKey u v] else if weights.has_key? (gWKey v u) then weights[gWKey v u] else nil
+
+# All nodes (dict keys), sorted.
+gNodes graph = sort graph.keys
+
+# Keys plus every neighbor mentioned, deduplicated and sorted.
+gAllNodes graph = gSortUniq (graph.keys ++ flatten [gNeighbors graph u | u <- graph.keys])
+
+gNeighbors graph u = if graph.has_key? u then graph[u] else []
+
+# Membership helper: the infix "in" cannot appear inside let-binding
+# values on the native compiler, so list membership goes through here.
+gMem x xs = x in xs
+
+# Add a directed edge u -> v, making sure both endpoints are keys.
+gAddEdgeDir graph u v = let nb = gNeighbors graph u; nb2 = if gMem v nb then nb else nb ++ [v]; upd = if u == v then [[u, nb2]] else [[u, nb2], [v, gNeighbors graph v]] in merge graph (dict_from upd)
+
+# Undirected edge: register the pair in both directions.
+gAddEdge graph u v = gAddEdgeDir (gAddEdgeDir graph u v) v u
+
+# ---------------------------------------------------------------------------
+# deterministic sorting helpers (g prefix; self-contained)
+# ---------------------------------------------------------------------------
+
+gDedup [] = []
+
+gDedup [x] = [x]
+
+gDedup [x, y, ...rest] = if y == x then gDedup ([y] ++ rest) else [x] ++ gDedup ([y] ++ rest)
+
+gSortUniq xs = gDedup (sort xs)
+
+# Insertion sort with an explicit pairwise "better" comparator; the
+# input order breaks ties, so the result never depends on sort stability.
+gSortCmp cmp xs = gScGo cmp xs []
+
+gScGo cmp [] acc = acc
+
+gScGo cmp [x, ...rest] acc = gScGo cmp rest (gScInsert cmp x acc)
+
+gScInsert cmp x [] = [x]
+
+gScInsert cmp x [y, ...ys] = if cmp x y then [x, y] ++ ys else [y] ++ gScInsert cmp x ys
+
+# ---------------------------------------------------------------------------
+# traversals
+# ---------------------------------------------------------------------------
+
+# Breadth-first visit order from start.
+gBfs graph start = gBfsGo graph [] [start] []
+
+gBfsGo graph seen queue order | length queue == 0 = order | otherwise = let u = head queue; rest = tail queue in if u in seen then gBfsGo graph seen rest order else gBfsGo graph (seen ++ [u]) (rest ++ gNeighbors graph u) (order ++ [u])
+
+# Depth-first (pre-order) visit order from start.
+gDfs graph start = gDfsGo graph [start] [] []
+
+gDfsGo graph stack seen order | length stack == 0 = order | otherwise = let u = head stack; rest = tail stack in if u in seen then gDfsGo graph rest seen order else gDfsGo graph (gNeighbors graph u ++ rest) (seen ++ [u]) (order ++ [u])
+
+# Hop distances from start as a dict; unreachable nodes are absent.
+gDistances graph start = gDistGo graph (dict_from [[start, 0]]) [start]
+
+gDistGo graph dist queue | length queue == 0 = dist | otherwise = let u = head queue; rest = tail queue; fresh = [v | v <- gNeighbors graph u, !(dist.has_key? (v))] in gDistGo graph (merge dist (dict_from [[v, dist[u] + 1] | v <- fresh])) (rest ++ fresh)
+
+# ---------------------------------------------------------------------------
+# shortest paths
+# ---------------------------------------------------------------------------
+
+# BFS parent chain reconstruction; [] when the target was not reached.
+gShortestPathHop graph u v = gSpGo graph (dict_from [[u, u]]) [u] v
+
+gSpGo graph parent queue target | length queue == 0 = gSpFinish parent target | otherwise = let x = head queue; rest = tail queue; fresh = [w | w <- gNeighbors graph x, !(parent.has_key? (w))] in if x == target then gSpFinish parent target else gSpGo graph (merge parent (dict_from [[w, x] | w <- fresh])) (rest ++ fresh) target
+
+gSpFinish parent target = if parent.has_key? target then gSpRecon parent target else []
+
+gSpRecon parent target = if parent[target] == target then [target] else gSpRecon parent parent[target] ++ [target]
+
+# ---------------------------------------------------------------------------
+# Dijkstra (non-negative weights)
+# ---------------------------------------------------------------------------
+
+# Distance of u from the dist dict; 1e18 when absent.
+gDistOf dist u = if dist.has_key? u then dist[u] else 1000000000000000000.0
+
+# Smallest-distance node among the unvisited list.
+gMinUn dist xs = gMinGo dist xs (head xs)
+
+gMinGo dist [] best = best
+
+gMinGo dist [x, ...rest] best = gMinGo dist rest (if gDistOf dist x < gDistOf dist best then x else best)
+
+# Relax all outgoing edges of u with distance du.
+gRelax graph weights dist u du = foldl { |d, v| let w = gWGet weights u v in if w == nil then d else if !(d.has_key? v) || du + w < d[v] then merge d (dict_from [[v, du + w]]) else d } dist (gNeighbors graph u)
+
+# Same relaxation but tracking the predecessor of each improved node.
+gRelaxP graph weights dist parent u du = foldl { |pr, v| let w = gWGet weights u v in if w == nil then pr else if !(dist.has_key? v) || du + w < dist[v] then merge pr (dict_from [[v, u]]) else pr } parent (gNeighbors graph u)
+
+# Full distance dict from start.
+gDijkstra graph weights start = gDijGo graph weights (dict_from [[start, 0.0]]) (gNodes graph)
+
+gDijGo graph weights dist unvisited | length unvisited == 0 = dist | otherwise = let u = gMinUn dist unvisited; du = if dist.has_key? u then dist[u] else -1.0 in if du < 0.0 then dist else gDijGo graph weights (gRelax graph weights dist u du) (reject { |n| n == u } unvisited)
+
+# Shortest weighted path u -> v as a node list, or [].
+gDijkstraPath graph weights u v = gDijPGo graph weights (dict_from [[u, 0.0]]) (dict_from [[u, u]]) (gNodes graph) v
+
+gDijPGo graph weights dist parent unvisited target | length unvisited == 0 = gSpFinish parent target | otherwise = let x = gMinUn dist unvisited; dx = if dist.has_key? x then dist[x] else -1.0; parent2 = gRelaxP graph weights dist parent x dx in if dx < 0.0 then gSpFinish parent target else gDijPGo graph weights (gRelax graph weights dist x dx) parent2 (reject { |n| n == x } unvisited) target
+
+# ---------------------------------------------------------------------------
+# topological order and cycles
+# ---------------------------------------------------------------------------
+
+# Kahn's algorithm; [] when the graph has a directed cycle.
+gTopoSort graph = gTopoGo graph (gNodes graph) (gInDegrees graph (gNodes graph)) []
+
+gTopoGo graph nodes indeg acc | length acc == length nodes = acc | otherwise = let ready = [n | n <- nodes, indeg[n] == 0, !(gMem n acc)] in if length ready == 0 then [] else gTopoGo graph nodes (gDecrIndeg graph indeg (head ready)) (acc ++ [head ready])
+
+# In-degree of every node over the given node list.
+gInDegrees graph nodes = dict_from [[n, length [m | m <- nodes, n in gNeighbors graph m]] | n <- nodes]
+
+gDecrIndeg graph indeg n = merge indeg (dict_from [[m, indeg[m] - 1] | m <- gNeighbors graph n])
+
+gHasCycleDir graph = length (gTopoSort graph) < length (gNodes graph)
+
+# Undirected cycle test via union-find over deduplicated edge pairs.
+gHasCycleUndir graph = gUCCheck (dict_from [[n, n] | n <- gNodes graph]) (gUniqPairs graph)
+
+gUniqPairs graph = gUniqPairsGo [[u, v] | u <- gNodes graph, v <- gNeighbors graph u] []
+
+gUniqPairsGo [] seen = []
+
+gUniqPairsGo [p, ...rest] seen = if p in seen then gUniqPairsGo rest seen else [p] ++ gUniqPairsGo rest (seen ++ [p])
+
+gUCCheck parent [] = false
+
+gUCCheck parent [p, ...rest] = let ra = gUFRep parent p[0]; rb = gUFRep parent p[1] in if ra == rb then true else gUCCheck (merge parent (dict_from [[rb, ra]])) rest
+
+gUFRep parent x = if parent[x] == x then x else gUFRep parent parent[x]
+
+# ---------------------------------------------------------------------------
+# components and connectivity
+# ---------------------------------------------------------------------------
+
+# Connected components of an undirected graph as a list of node lists.
+gComponents graph = gCompGo graph (gNodes graph) []
+
+gCompGo graph [] seen = []
+
+gCompGo graph [n, ...rest] seen = if n in seen then gCompGo graph rest seen else [gDfs graph n] ++ gCompGo graph rest (seen ++ gDfs graph n)
+
+# True when v is reachable from u.
+gConnected graph u v = v in gDfs graph u
+
+# ---------------------------------------------------------------------------
+# minimum spanning trees
+# ---------------------------------------------------------------------------
+
+# Edge comparator for [u, v, w] triples: weight, then both endpoints.
+gEdgeWBetter a b = if a[2] < b[2] then true else if a[2] > b[2] then false else if a[0] < b[0] then true else if a[0] > b[0] then false else a[1] < b[1]
+
+# Kruskal: nodes list plus [u, v, w] edge triples; returns MST edges.
+gKruskal nodes edges = gKruskalGo (dict_from [[n, n] | n <- nodes]) (gSortCmp gEdgeWBetter edges) []
+
+gKruskalGo parent [] acc = acc
+
+gKruskalGo parent [e, ...rest] acc = let ra = gUFRep parent e[0]; rb = gUFRep parent e[1] in if ra == rb then gKruskalGo parent rest acc else gKruskalGo (merge parent (dict_from [[rb, ra]])) rest (acc ++ [e])
+
+# Prim: grows one tree from start; returns MST edge triples.
+gPrim graph weights start = gPrimGo graph weights [start] (gNodes graph) []
+
+gPrimGo graph weights tree nodes acc | length tree == length nodes = acc | otherwise = let e = gPrimBest graph weights tree in if e == [] then acc else gPrimGo graph weights (tree ++ [e[1]]) nodes (acc ++ [e])
+
+gPrimBest graph weights tree = let cands = gPrimCands graph weights tree in if length cands == 0 then [] else head (gSortCmp gEdgeWBetter cands)
+
+# Crossing edges from the tree to the outside, weight known.
+gPrimCands graph weights tree = [[u, v, gWGet weights u v] | u <- tree, v <- gNeighbors graph u, !(v in tree), !(gWGet weights u v == nil)]
+
+# ---------------------------------------------------------------------------
+# degrees, reversal, bipartiteness, clustering
+# ---------------------------------------------------------------------------
+
+gDegree graph u = length (gNeighbors graph u)
+
+gInDegree graph u = length [m | m <- gNodes graph, u in gNeighbors graph m]
+
+gOutDegree graph u = length (gNeighbors graph u)
+
+# Shared neighbors of two nodes.
+gCommonNeighbors graph u v = length [x | x <- gNeighbors graph u, gMem x (gNeighbors graph v)]
+
+# Number of undirected edges (each stored twice).
+gEdgeCount graph = sum [gDegree graph u | u <- gNodes graph] / 2
+
+# Edges over the complete-graph maximum for the node count.
+gDensity graph = let n = length (gNodes graph) in if n < 2 then 0.0 else to_f (2 * gEdgeCount graph) / (to_f n * to_f (n - 1))
+
+# Mean degree over all nodes.
+gAverageDegree graph = let n = length (gNodes graph) in if n == 0 then 0.0 else to_f (2 * gEdgeCount graph) / to_f n
+
+# True when every pair of distinct nodes is adjacent.
+gIsComplete graph = let nodes = gNodes graph in length [1 | [x, y] <- gPairsFrom nodes, gMem y (gNeighbors graph x)] == length (gPairsFrom nodes)
+
+# True for a connected, acyclic undirected graph with at least one node.
+gIsTree graph = length (gNodes graph) > 0 && length (gComponents graph) == 1 && length (gSelfLoopNodes graph) == 0 && gEdgeCount graph == length (gNodes graph) - 1
+
+# Nodes carrying a self-loop.
+gSelfLoopNodes graph = [u | u <- gNodes graph, gMem u (gNeighbors graph u)]
+
+# Node with the largest degree (ties go to the first in sorted order).
+gMaxDegreeNode graph = gMaxGo graph (gNodes graph) (head (gNodes graph))
+
+gMaxGo graph [] best = best
+
+gMaxGo graph [u, ...rest] best = gMaxGo graph rest (if gDegree graph u > gDegree graph best then u else best)
+
+# Reverse every directed edge.
+gReverseDir graph = dict_from [[v, [u | u <- gAllNodes graph, v in gNeighbors graph u]] | v <- gAllNodes graph]
+
+# Two-color BFS; false when an edge joins two same-colored nodes.
+gIsBipartite graph = gBipGo graph (gNodes graph) (dict_from [])
+
+gBipGo graph [] colors = true
+
+gBipGo graph [n, ...rest] colors = if colors.has_key? n then gBipGo graph rest colors else let c2 = gBipFrom graph n colors in if c2 == nil then false else gBipGo graph rest c2
+
+gBipFrom graph start colors = gBipQueue graph (dict_from [[start, 0]]) [start]
+
+gBipQueue graph colors queue | length queue == 0 = colors | otherwise = let u = head queue; rest = tail queue; nb = gNeighbors graph u; cu = colors[u]; bad = [w | w <- nb, colors.has_key? (w), colors[w] == cu]; fresh = [w | w <- nb, !(colors.has_key? (w))] in if length bad > 0 then nil else gBipQueue graph (merge colors (dict_from [[w, 1 - cu] | w <- fresh])) (rest ++ fresh)
+
+# All unordered pairs of a list.
+gPairsFrom xs = [[x, y] | [x, i] <- zip xs (0..length xs - 1), y <- drop (i + 1) xs]
+
+# Fraction of neighbor pairs of u that are adjacent (classic clustering
+# coefficient); 0.0 when u has fewer than two neighbors.
+gClusteringCoef graph u = let nb = gNeighbors graph u; k = length nb in if k < 2 then 0.0 else to_f (2 * length [1 | [x, y] <- gPairsFrom nb, gMem y (gNeighbors graph x)]) / (to_f k * to_f (k - 1))

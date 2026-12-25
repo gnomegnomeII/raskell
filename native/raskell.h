@@ -188,6 +188,7 @@ typedef struct {
   Bind *bind;
   Node *stmt;
   int is_bind;
+  int unit;
 } TopDecl;
 
 typedef struct {

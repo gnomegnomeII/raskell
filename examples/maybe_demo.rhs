@@ -1,0 +1,51 @@
+import ../stdlib/maybe
+
+# Option: total functions instead of crashes.
+
+firstBig xs = optFind { |x| x > 10 } xs
+puts (firstBig [1, 5, 20, 3])
+puts (optGet (firstBig [1, 2]) (0 - 1))
+
+# Chaining without nested ifs.
+parseAndDouble text =
+  optChain text [
+    { |t| if length t > 0 then optSome t else optNone },
+    { |t| optSome (length t * 2) }
+  ]
+puts (parseAndDouble "hi")
+puts (optGet (parseAndDouble "") 0)
+
+# All-or-nothing over a list of Options.
+puts (optAll [optSome 1, optSome 2, optSome 3])
+puts (optIsNone (optAll [optSome 1, optNone]))
+
+# Result: ok/err with combinators.
+attemptDiv a b =
+  if b == 0 then resErr "division by zero" else resOk (a / b)
+
+puts (resMap (attemptDiv 10 2) { |v| v + 1 })
+puts (resGetOrElse (attemptDiv 10 0) (0 - 1))
+
+# Collecting results: all must succeed.
+puts (resAll [attemptDiv 4 2, attemptDiv 6 3])
+puts (resAll [attemptDiv 4 2, attemptDiv 6 0])
+
+# Partition a batch into successes and failures.
+batch = [attemptDiv 10 2, attemptDiv 1 0, attemptDiv 9 3]
+parts = resPartition batch
+puts parts.oks
+puts parts.errs
+
+# Safe indexing over user input.
+config = { "port" => 8080 }
+port = optGet (optFrom config.get("port")) 3000
+puts port
+puts (safeIndex [1, 2, 3] 9)
+
+# optChain over a pipeline of transformations.
+pipeline = optChain 2 [
+  { |x| optSome (x + 3) },
+  { |x| optSome (x * x) },
+  { |x| optSome (x - 1) }
+]
+puts (optGet pipeline 0)

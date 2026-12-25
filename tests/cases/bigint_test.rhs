@@ -1,0 +1,210 @@
+import ../../stdlib/bigint
+
+# ---- construction and conversion ----
+puts(biToStr (biFromInt 0))
+puts(biToStr (biFromInt 1))
+puts(biToStr (biFromInt(0 - 1)))
+puts(biToStr (biFromInt 42))
+puts(biToStr (biFromInt 4611686018427387903))
+puts(biToStr (biFromStr "0"))
+puts(biToStr (biFromStr "00123"))
+puts(biToStr (biFromStr "-999"))
+puts(biToStr (biFromStr "10000"))
+puts(biToStr (biFromStr "99999999999999999999"))
+
+# ---- round trips ----
+puts(biEq (biFromStr (biToStr (biFromStr "123456789012345678901234567890"))) (biFromStr "123456789012345678901234567890"))
+puts(biEq (biFromStr (biToStr (biFromStr "-987654321987654321"))) (biFromStr "-987654321987654321"))
+puts(biEq (biFromInt (biToInt (biFromInt 123456789))) (biFromInt 123456789))
+
+# ---- addition and subtraction ----
+a = biFromStr "1234567890123456789012345678901234567890"
+b = biFromStr "98765432987654329876543298765432987654321"
+puts(biToStr (biAdd a b))
+puts(biToStr (biSub b a))
+puts(biToStr (biAdd (biFromStr "-5") (biFromInt 3)))
+puts(biToStr (biAdd (biFromStr "-5") (biFromInt 7)))
+puts(biEq (biAdd a (biNeg a)) (biFromInt 0))
+puts(biEq (biSub (biAdd a b) b) a)
+puts(biEq (biAdd (biFromStr "9999") (biFromInt 1)) (biFromInt 10000))
+
+# ---- multiplication (schoolbook and Karatsuba) ----
+puts(biToStr (biMul a b))
+puts(biEq (biMul a b) (biMul b a))
+puts(biEq (biMul a b) (biMulKaratsuba a b))
+c60 = biFromStr "1234567890123456789012345678901234567890123456789012345678901"
+d60 = biFromStr "987654321098765432109876543210987654321098765432109876543210987"
+puts(biEq (biMul c60 d60) (biMulKaratsuba c60 d60))
+puts(biToStr (biMul (biFromStr "99999999999999999999") (biFromStr "99999999999999999999")))
+puts(biToStr (biMul (biFromInt 0) (biFromStr "12345")))
+puts(biToStr (biMul (biFromInt(0 - 6)) (biFromInt 7)))
+
+# ---- division (floor semantics, matching the language's / and %) ----
+big = biFromStr "10000000000000000000000000000000000000"
+puts(biToStr (biDiv big (biFromInt 123456789)))
+puts(biToStr (biMod big (biFromInt 123456789)))
+dm = biDivMod big (biFromInt 123456789)
+puts(biEq (biAdd (biMul dm[0] (biFromInt 123456789)) dm[1]) big)
+puts(biEq (biMod (biMul a b) b) (biFromInt 0))
+puts(biEq (biDiv (biMul a b) b) a)
+puts(biToStr (biDiv (biFromStr "-7") (biFromInt 2)))
+puts(biToStr (biMod (biFromStr "-7") (biFromInt 2)))
+puts(biToStr (biDiv (biFromStr "7") (biFromStr "-2")))
+puts(biToStr (biMod (biFromStr "7") (biFromStr "-2")))
+puts(biToStr (biDiv (biFromStr "-7") (biFromStr "-2")))
+puts(biToStr (biMod (biFromStr "-7") (biFromStr "-2")))
+puts(biEq (biAdd (biMul (biDiv (biFromStr "-1000000000000000000000000000001") (biFromInt 7)) (biFromInt 7)) (biMod (biFromStr "-1000000000000000000000000000001") (biFromInt 7))) (biFromStr "-1000000000000000000000000000001"))
+
+# ---- powers, factorials, Fibonacci ----
+puts(biToStr (biPow (biFromInt 2) 0))
+puts(biToStr (biPow (biFromInt 2) 64))
+puts(biToStr (biPow (biFromInt 2) 100))
+puts(biToStr (biPow (biFromInt 10) 50))
+puts(biToStr (biPow (biFromInt 7) 30))
+puts(biToStr (biFactorial 0))
+puts(biToStr (biFactorial 10))
+puts(biToStr (biFactorial 20))
+puts(biToStr (biFactorial 30))
+puts(biToStr (biFibonacci 0))
+puts(biToStr (biFibonacci 1))
+puts(biToStr (biFibonacci 10))
+puts(biToStr (biFibonacci 50))
+puts(biToStr (biFibonacci 100))
+puts(biToStr (biFibonacci 200))
+puts(biEq (biAdd (biFibonacci 199) (biFibonacci 198)) (biFibonacci 200))
+
+# ---- comparison and predicates ----
+puts(biCmp (biFromInt 5) (biFromInt 7))
+puts(biCmp (biFromInt 7) (biFromInt 7))
+puts(biCmp (biFromInt 7) (biFromInt 5))
+puts(biCmp (biFromStr "-5") (biFromInt 7))
+puts(biCmp (biFromInt 7) (biFromStr "-5"))
+puts(biCmp (biFromStr "-5") (biFromStr "-7"))
+puts(biCmp (biFromInt 0) (biFromInt 0))
+puts(biCmp (biFromInt 0) (biFromStr "-5"))
+puts(biIsZero (biFromInt 0))
+puts(biIsNeg (biFromInt(0 - 5)))
+puts(biIsNeg (biFromInt 0))
+puts(biIsEven (biFromInt 42))
+puts(biIsOdd (biFromInt 42))
+puts(biDigits (biFromStr "1000000000000000000000000000000"))
+puts(biLastDigit (biFromStr "123456789"))
+
+# ---- square root, gcd, lcm ----
+puts(biToStr (biSqrt (biFromInt 100)))
+puts(biToStr (biSqrt (biFromStr "1000000000000000000000000000000")))
+puts(biToStr (biSqrt (biFromInt 10)))
+puts(biToStr (biSqrt (biFromInt 0)))
+puts(biEq (biMul (biSqrt (biFromStr "1000000000000000000000000000000")) (biSqrt (biFromStr "1000000000000000000000000000000"))) (biFromStr "1000000000000000000000000000000"))
+puts(biPerfectSquare (biFromStr "1000000000000000000000000000000"))
+puts(biPerfectSquare (biFromInt 10))
+puts(biToStr (biGcd (biFromInt 12) (biFromInt 18)))
+gx = biFromStr "12345678901234567890"
+gy = biFromStr "98765432109876543210"
+puts(biToStr (biGcd gx gy))
+puts(biIsZero (biMod gx (biGcd gx gy)))
+puts(biToStr (biLcm (biFromInt 4) (biFromInt 6)))
+puts(biToStr (biLcm (biFromInt(0 - 4)) (biFromInt 6)))
+puts(biToStr (biGcdList (map biFromInt [12, 18, 24])))
+puts(biToStr (biLcmList (map biFromInt [4, 6, 10])))
+
+# ---- modular arithmetic ----
+puts(biToStr (biModPow (biFromInt 2) 10 (biFromInt 1000)))
+puts(biEq (biModPow (biFromInt 2) 100 (biFromInt 1000000007)) (biMod (biPow (biFromInt 2) 100) (biFromInt 1000000007)))
+puts(biToStr (biModPow (biFromStr "12345678901234567890") 65537 (biFromStr "1000000000000000000000000000000000000000")))
+puts(biToStr (biModInverse (biFromInt 3) (biFromInt 11)))
+puts(biEq (biMod (biMul (biFromInt 3) (biModInverse (biFromInt 3) (biFromInt 11))) (biFromInt 11)) (biFromInt 1))
+
+# ---- combinatorics and primes ----
+puts(biToStr (biBinomial 10 5))
+puts(biToStr (biBinomial 52 5))
+puts(biToStr (biCatalan 10))
+puts(biIsPrime (biFromInt 2))
+puts(biIsPrime (biFromInt 97))
+puts(biIsPrime (biFromInt 91))
+puts(biPrimesUpTo 50)
+
+# ---- list folds and small-integer combinations ----
+puts(biToStr (biSumList (map biFromInt [1, 2, 3, 4, 5])))
+puts(biToStr (biProdList (map biFromInt [1, 2, 3, 4, 5])))
+puts(biToStr (biMaxList (map biFromInt [3, 9, 2])))
+puts(biToStr (biMinList (map biFromInt [3, 9, 2])))
+puts(biToStr (biAddInt (biFromInt 100) 23))
+puts(biToStr (biMulInt (biFromInt 100) 23))
+
+# ---- float bridge ----
+puts(sprintf("%.1f", biToFloat (biFromStr "100000000000000000000")))
+puts(biToStr (biFromFloat 123.99))
+puts(biToStr (biFromFloat(0.0 - 123.99)))
+
+# ---- other bases ----
+puts(biToBaseStr (biFromInt 255) 16)
+puts(biToBaseStr (biFromInt 255) 2)
+puts(biToBaseStr (biFromInt(0 - 255)) 16)
+puts(biToBaseStr (biFromInt 0) 16)
+puts(biToStr (biFromBaseStr "ff" 16))
+puts(biToStr (biFromBaseStr "11111111" 2))
+puts(biToStr (biFromBaseStr "zz" 36))
+puts(biEq (biFromBaseStr (biToBaseStr (biFromStr "123456789012345678901234567890") 7) 7) (biFromStr "123456789012345678901234567890"))
+
+# ---- extended gcd, factorisation, number theory ----
+eg = biExtendedGcd (biFromInt 12) (biFromInt 18)
+puts(biToStr eg[0])
+puts(biToStr eg[1])
+puts(biToStr eg[2])
+puts(biEq (biAdd (biMul (biFromInt 12) eg[1]) (biMul (biFromInt 18) eg[2])) (biFromInt 6))
+puts(biToStr (biModInverse2 (biFromInt 7) (biFromInt 24)))
+puts(biEq (biMod (biMul (biFromInt 7) (biModInverse2 (biFromInt 7) (biFromInt 24))) (biFromInt 24)) (biFromInt 1))
+puts(biToStr (biModInverse2 (biFromInt 3) (biFromInt 11)))
+puts(biIsCoprime (biFromInt 21) (biFromInt 22))
+puts(biIsCoprime (biFromInt 21) (biFromInt 14))
+puts(join(map biToStr (biPrimeFactors (biFromInt 360)), " "))
+puts(join(map biToStr (biPrimeFactors (biFromInt 1024)), " "))
+puts(join(map biToStr (biPrimeFactors (biFromInt 97)), " "))
+puts(biTotient 12)
+puts(biTotient 28)
+puts(biDivisors 28)
+puts(biSumDivisors 28)
+puts(biSumDivisors 12)
+puts(biNextPrime 92)
+puts(biNextPrime 2)
+crt = biCRT2 (biFromInt 2) (biFromInt 3) (biFromInt 1) (biFromInt 4)
+puts(biToStr crt[0])
+puts(biToStr crt[1])
+
+# ---- internal helpers ----
+puts(biTrim [5, 0, 0])
+puts(biTrim [])
+puts(biLimbAt [7, 8] 1)
+puts(biLimbAt [7] 5)
+puts(biZeros 3)
+puts(biToStr (biMaxList (map biFromInt [0 - 3, 0 - 9, 2])))
+
+# ---- fast-doubling Fibonacci mod m ----
+puts(biToStr (biFibonacciMod 10 (biFromInt 1000)))
+puts(biToStr (biFibonacciMod 1000 (biFromInt 1000)))
+puts(biEq (biFibonacciMod 200 (biFromInt 1000000007)) (biMod (biFibonacci 200) (biFromInt 1000000007)))
+puts(biEq (biFibonacciMod 500 (biFromInt 99991)) (biMod (biFibonacci 500) (biFromInt 99991)))
+
+# ---- more identities ----
+puts(biEq (biAdd (biMul (biDiv big (biFromInt 99991)) (biFromInt 99991)) (biMod big (biFromInt 99991))) big)
+puts(biEq (biAdd (biMul (biDiv (biFromStr "-98765432101234567890") (biFromInt 1000003)) (biFromInt 1000003)) (biMod (biFromStr "-98765432101234567890") (biFromInt 1000003))) (biFromStr "-98765432101234567890"))
+puts(biToStr (biAbs (biFromStr "-42")))
+puts(biToStr (biNeg (biFromStr "-42")))
+puts(biToStr (biNeg (biFromInt 0)))
+puts(biIsEven (biFromInt 0))
+puts(biIsOdd (biFromInt 0))
+puts(biDigits (biFromInt 0))
+puts(biToBaseStr (biFromInt 1000) 8)
+puts(biToStr (biFromBaseStr "1750" 8))
+puts(biEq (biFromBaseStr (biToBaseStr (biFromStr "987654321987654321") 33) 33) (biFromStr "987654321987654321"))
+puts(biSumDivisors 496)
+puts(biTotient 97)
+puts(biNextPrime 97)
+puts(join(map biToStr (biPrimeFactors (biFromInt 34920)), " "))
+crt2 = biCRT2 (biFromInt 3) (biFromInt 5) (biFromInt 2) (biFromInt 7)
+puts(biToStr crt2[0])
+puts(biToStr crt2[1])
+eg2 = biExtendedGcd (biFromInt 7) (biFromInt 11)
+puts(biEq (biAdd (biMul (biFromInt 7) eg2[1]) (biMul (biFromInt 11) eg2[2])) (biFromInt 1))
+puts(biToStr (biModInverse2 (biFromInt 221) (biFromInt 990)))

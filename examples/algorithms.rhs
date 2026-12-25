@@ -1,0 +1,67 @@
+-- Algorithms tour: the struct and sortlib packages in action.
+-- Deterministic; identical output on the VM and the native compiler.
+
+import ../stdlib/struct
+import ../stdlib/sortlib
+
+puts "== sorts agree =="
+data = [5, 3, 8, 1, 9, 2, 7, 4, 6]
+a = srtQuicksort data
+b = srtMergesort data
+c = srtHeapsort data
+d = srtInsertion data
+e = srtRadix data
+puts a
+puts (a == b)
+puts (a == c)
+puts (a == d)
+puts (a == e)
+
+puts "== searching =="
+puts (srchBinary a 7)
+puts (srchBinary a 100)
+puts (srtLowerBound a 5)
+puts (srchUpperBound a 5)
+puts (srchTwoSum data 16)
+puts (srchFirstTrue { |x| x > 6 } data)
+puts (srchMaxSubarrayKadane [0 - 2, 1, 0 - 3, 2, 0 - 3])
+
+puts "== heap =="
+h = heapFromList [5, 1, 4]
+puts (heapPeek h)
+puts (heapPop h)
+puts (heapSortedList [9, 2, 7])
+
+puts "== LRU =="
+cache = lruPut (lruPut (lruNew 2) "a" 1) "b" 2
+puts (lruGet cache "a").val
+cache2 = lruPut cache "c" 3
+puts (lruKeys cache2)
+
+puts "== union-find =="
+uf = ufUnion (ufUnion (ufNew 5) 0 1) 1 2
+puts (ufConnected uf 0 2)
+puts (ufConnected uf 0 3)
+puts (ufGroups uf)
+
+puts "== trie =="
+t = trieInsert (trieInsert trieNew "dog") "doe"
+puts (trieContains t "dog")
+puts (trieContains t "doe")
+puts (trieContains t "do")
+puts (trieStartsWith t "d")
+
+puts "== BST =="
+tree = bstInsert (bstInsert (bstInsert bstNew 5) 3) 7
+puts (bstToList tree)
+puts (bstContains tree 3)
+puts (bstSize tree)
+
+puts "== bitset & deque =="
+bits = bitSet (bitNew 8) 3
+puts (bitCount bits)
+puts (bitTest bits 3)
+dq = dqPushRight (dqPushRight (dqPushLeft (dqNew 4) 1) 2) 3
+puts (dqToList dq)
+puts (dqPopLeft dq).val
+puts (dqPopRight dq).val

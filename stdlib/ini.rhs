@@ -1,0 +1,64 @@
+module Ini
+
+# INI parsing/encoding for Raskell (tag: ini).
+#
+# An INI document is a dict: section name => dict of key => value.
+# Keys before any [section] header land in the "" (preamble) section.
+# Lines starting with ';' or '#' (after trimming) are comments; blank
+# lines are skipped; "key = value" splits on the FIRST '='. Inline
+# comments after values are not stripped (keep them out of your data).
+#
+# Every top-level name is prefixed with `ini`; all bodies are single-line
+# expressions (foldl over lines).
+
+# ---------------------------------------------------------------- helpers
+
+iniIsComment t = length t > 0 && (t.substring(0, 1) == ";" || t.substring(0, 1) == "#")
+
+iniIsSection t = length t >= 2 && t.substring(0, 1) == "[" && t.substring(length t - 1) == "]"
+
+# iniName extracts and trims the section name from "[name]".
+iniName t = strip t.substring(1, length t - 2)
+
+# iniSectionOf returns the section dict, or an empty one.
+iniSectionOf sections section = if sections.has_key?(section) then sections.get(section) else dict_from []
+
+# iniPutKV upserts key=value inside a section without losing order of the
+# other sections.
+iniPutKV sections section key value = merge sections (dict_from [[section, merge (iniSectionOf sections section) (dict_from [[key, value]])]])
+
+# ---------------------------------------------------------------- parsing
+
+# iniStep handles one line; state is [sections, currentSection].
+iniStep st line = let t = strip line; sections = st[0]; cur = st[1] in if length t == 0 then st else if iniIsComment t then st else if iniIsSection t then [merge sections (dict_from [[iniName t, iniSectionOf sections (iniName t)]]), iniName t] else if t.index_of("=") >= 0 then [iniPutKV sections cur (strip t.substring(0, t.index_of("="))) (strip t.substring(t.index_of("=") + 1)), cur] else st
+
+# iniParse folds the lines of a document into the section dict.
+iniParse text = let r = foldl { |st, line| iniStep st line } [dict_from [], ""] [l | l <- text.split("\n")] in r[0]
+
+# ---------------------------------------------------------------- access
+
+# iniGet returns the value, or nil when the section or key is missing.
+iniGet ini section key = if ini.has_key?(section) && ini.get(section).has_key?(key) then ini.get(section).get(key) else nil
+
+# iniHas tests for a value's presence.
+iniHas ini section key = iniGet ini section key != nil
+
+# iniSet upserts a key in a section (creating the section if needed).
+iniSet ini section key v = merge ini (dict_from [[section, merge (iniSectionOf ini section) (dict_from [[key, v]])]])
+
+# iniSections lists section names in document order ("" first if present,
+# since it is created first by iniParse when the document has a preamble).
+iniSections ini = ini.keys()
+
+# ---------------------------------------------------------------- encoding
+
+# iniBlock renders one section: a "[name]" header plus "k=v" lines. The
+# preamble section ("") is rendered without a header.
+iniBlock ini s = let sec = ini.get(s); lineList = [k ++ "=" ++ to_s v | [k, v] <- sec.to_a()] in if s == "" then lineList else ["[" ++ s ++ "]"] ++ lineList
+
+# iniEncode renders the whole document, preamble first, sections in
+# insertion order. iniParse(iniEncode(ini)) == ini for documents without
+# empty sections and without '=' in values. The per-section block lists are
+# merged with foldl/++ (NOT join directly: join would stringify each block
+# list instead of concatenating the lines).
+iniEncode ini = let ks = ini.keys(); hasEmpty = ini.has_key?(""); ordered = (if hasEmpty then [""] else []) ++ [k | k <- ks, k != ""]; blocks = [iniBlock ini s | s <- ordered]; allLines = foldl { |acc, b| acc ++ b } [] blocks in join("\n", allLines)

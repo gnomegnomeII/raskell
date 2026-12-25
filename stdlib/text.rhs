@@ -1,0 +1,210 @@
+module Text
+
+# Text processing package for Raskell (tag: tx).
+#
+# Every top-level name is prefixed with `tx` so it cannot collide with the
+# prelude or other packages. All function bodies are single-line expressions
+# (the module-system parser is line-oriented), so algorithms are expressed
+# with foldl / comprehensions / helpers instead of indented continuation
+# blocks. Recursion is avoided for per-character work on long inputs.
+#
+# Public surface:
+#   txLevenshtein a b            -- edit distance (int)
+#   txLevenshteinRatio a b       -- 0..1 similarity from the distance
+#   txSoundex word               -- American Soundex code, e.g. R163
+#   txNgrams n ws / txBigrams ws -- n-grams of a word list
+#   txWordFreq text              -- dict word => count (first-seen order)
+#   txTopWords text k            -- top-k [word, count] pairs, count desc
+#   txCamel / txSnake / txKebab / txTitle / txSwapCase / txAlphaOnly
+#   txCollapseWs s
+#   txWrap text width            -- greedy wrap, list of lines
+#   txJustCenter / txJustLeft / txJustRight s w
+#   txCountVowels s / txIsPalindrome s / txReverseWords s
+#   txRot13 s / txCaesar s k / txVigenere s key
+#   txTruncate s n suffix
+#   txCharsFreq s / txFirstUniqueChar s
+#   txSentences text
+
+# ---------------------------------------------------------------- constants
+
+txAlphaLower = "abcdefghijklmnopqrstuvwxyz"
+txAlphaUpper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+txVowels = "aeiou"
+
+# ---------------------------------------------------------------- basics
+
+# txChars turns a string into its list of single-character strings. The
+# builtin higher-order functions (foldl, map, ...) take lists, so this is
+# the bridge between string algorithms and them.
+txChars s = [c | c <- s]
+
+txIsAlpha c = c in txAlphaLower || c in txAlphaUpper
+
+txIsAlphaNum c = txIsAlpha c || c in "0123456789"
+
+# txCap capitalizes the first character and lowercases the rest of a word.
+txCap w = if length w == 0 then w else upcase w.substring(0, 1) ++ downcase w.substring(1)
+
+# txNormSpaces maps every whitespace character (space, tab, CR, LF) to a
+# single space so downstream split(" ") logic is uniform.
+txNormSpaces s = join "" [if c == " " || c == "\t" || c == "\n" || c == "\r" then " " else c | c <- s]
+
+# txWords splits on arbitrary whitespace runs and drops empty pieces.
+txWords s = [w | w <- (txNormSpaces s).split(" "), w != ""]
+
+# txUniqF keeps the first occurrence of each element, preserving order.
+txUniqF xs = foldl { |acc, x| if x in acc then acc else acc ++ [x] } [] xs
+
+txCountIn x xs = length [e | e <- xs, e == x]
+
+# ---------------------------------------------------------------- distance
+
+# txLevInitRow n = [0, 1, .., n]: the first DP row (empty prefix of a).
+txLevInitRow n = [j | j <- 0..n]
+
+# txLevCell advances one DP cell. State `st` holds the current row's values
+# computed so far in reverse (st[0] = cur[j-1]); the column index is
+# therefore length st. prevRow is the previous row in normal order.
+txLevCell st prevRow ci cj = let j = length st; d = if ci == cj then 0 else 1 in [min_list [prevRow[j - 1] + d, prevRow[j] + 1, st[0] + 1]] ++ st
+
+# txLevRow computes one full DP row for character ci of `a`. The fold
+# accumulates the row reversed, so it is reversed back before returning.
+txLevRow pair prevRow bs = let i = pair[0]; ci = pair[1] in reverse (foldl { |st, cj| txLevCell st prevRow ci cj } [i] bs)
+
+# txLevenshtein computes the edit distance between two strings with a
+# foldl over the rows of the DP matrix (no recursion, safe for long input).
+txLevenshtein a b = let as = txChars a; bs = txChars b; levPairs = zip (1..length as) as in last (foldl { |prevRow, pair| txLevRow pair prevRow bs } (txLevInitRow (length bs)) levPairs)
+
+txMaxLen a b = max_list [length a, length b]
+
+# txLevenshteinRatio normalizes the distance into 0..1 (1.0 = identical).
+txLevenshteinRatio a b = let d = txLevenshtein a b; m = txMaxLen a b in if m == 0 then 1.0 else to_f (m - d) / to_f m
+
+# ---------------------------------------------------------------- soundex
+
+# txSdCode maps a lowercased character to its Soundex digit group.
+# bfpv=1, cgjkqsxz=2, dt=3, l=4, mn=5, r=6; everything else (vowels, h, w,
+# y, punctuation) codes to "" and acts as a separator.
+txSdCode c = if c in "bfpv" then "1" else if c in "cgjkqsxz" then "2" else if c in "dt" then "3" else if c in "l" then "4" else if c in "mn" then "5" else if c == "r" then "6" else ""
+
+# txSdStep folds one character. State is [digits, lastDigit].
+# h/w are transparent unless they sit between two letters of the same
+# digit, in which case they separate (so "jack.../...kh" style merges are
+# not over-aggressive). Adjacent equal digits collapse; vowels reset.
+txSdStep st chars codes k = let code = codes[k]; digit = if length code == 0 then "" else code.substring(0, 1); nxt = if k + 1 < length codes then codes[k + 1] else ""; nxtD = if length nxt == 0 then "" else nxt.substring(0, 1); ch = chars[k]; digits = st[0]; lastD = st[1] in if digit != "" then (if digit == lastD then st else [digits ++ digit, digit]) else if (ch == "h" || ch == "w") && lastD != "" && nxtD == lastD then [digits, ""] else if ch == "h" || ch == "w" then st else [digits, ""]
+
+# txSdResult keeps the first letter plus three digits, zero-padded to four.
+txSdResult first digits = let ds = if length digits >= 3 then digits.substring(0, 3) else digits in first ++ ds ++ "0" * (3 - length ds)
+
+# txSoundex encodes a word per the American Soundex scheme.
+# Robert/Rupert -> R163, Smith -> S530, Gauss -> G200, Euler -> E460.
+txSoundex w = if length w == 0 then "" else let chars = txChars (downcase w); codes = [txSdCode c | c <- chars]; st = foldl { |s, k| txSdStep s chars codes k } ["", ""] (1..length chars - 1) in txSdResult (upcase w.substring(0, 1)) st[0]
+
+# ---------------------------------------------------------------- n-grams
+
+# txNgrams n ws returns the overlapping n-grams of a word list.
+txNgrams n ws = if n <= 0 || length ws < n then [] else [take n (drop i ws) | i <- 0..(length ws - n)]
+
+txBigrams ws = txNgrams 2 ws
+
+# ---------------------------------------------------------------- word stats
+
+# txWordFreq counts words (case-insensitive is NOT applied; use downcase on
+# the text first if wanted). Keys appear in first-seen order.
+txWordFreq text = let ws = txWords text in dict_from [[w, txCountIn w ws] | w <- txUniqF ws]
+
+# txTopWords returns up to k [word, count] pairs sorted by count descending;
+# ties break alphabetically (the sort key is a list, fully deterministic).
+txTopWords text k = let freqPairs = txWordFreq(text).to_a(); keyed = sort_by({ |p| [0 - p[1], p[0]] }, freqPairs) in take k keyed
+
+# ---------------------------------------------------------------- casing
+
+# txSplitWords splits on spaces, underscores and hyphens.
+txSplitWords s = txWords (s.replace("_", " ").replace("-", " "))
+
+txCamel s = let ws = [downcase w | w <- txSplitWords s] in if length ws == 0 then "" else head ws ++ join "" [txCap w | w <- tail ws]
+
+txSnake s = join "_" [downcase w | w <- txSplitWords s]
+
+txKebab s = join "-" [downcase w | w <- txSplitWords s]
+
+txTitle s = join " " [txCap w | w <- txWords s]
+
+# txSwapCase flips the case of every letter, leaving other chars alone.
+txSwapCase s = join "" [if c in txAlphaLower then upcase c else if c in txAlphaUpper then downcase c else c | c <- s]
+
+txAlphaOnly s = join "" [c | c <- s, txIsAlpha c]
+
+txCollapseWs s = join " " (txWords s)
+
+# ---------------------------------------------------------------- wrapping
+
+# txWrapStep greedily extends the current line; a word longer than the
+# width goes on a line of its own.
+txWrapStep st w width = let lineAcc = st[0]; cur = st[1]; cand = if cur == "" then w else cur ++ " " ++ w in if length cand <= width then [lineAcc, cand] else if cur == "" then [lineAcc ++ [w], ""] else [lineAcc ++ [cur], w]
+
+txWrap text width = let ws = txWords text; r = foldl { |st, w| txWrapStep st w width } [[], ""] ws; outLines = r[0] in if r[1] == "" then outLines else outLines ++ [r[1]]
+
+# ---------------------------------------------------------------- padding
+
+txPad n = if n <= 0 then "" else " " * n
+
+txJustLeft s w = s ++ txPad (w - length s)
+
+txJustRight s w = txPad (w - length s) ++ s
+
+txJustCenter s w = let pad = w - length s; left = pad / 2 in txPad left ++ s ++ txPad (pad - left)
+
+# ---------------------------------------------------------------- predicates
+
+txCountVowels s = length [c | c <- downcase s, c in txVowels]
+
+# txIsPalindrome ignores case and everything that is not a letter/digit.
+txIsPalindrome s = let t = [c | c <- downcase s, txIsAlphaNum c] in t == reverse t
+
+txReverseWords s = join " " (reverse (txWords s))
+
+# ---------------------------------------------------------------- ciphers
+
+txCaesarShift li k upper = let nc = txAlphaLower[((li + k) % 26)] in if upper then upcase nc else nc
+
+txCaesarChar c k = let li = txAlphaLower.index_of(downcase c) in if li < 0 then c else txCaesarShift li k (c in txAlphaUpper)
+
+# txCaesar shifts every letter by k positions (floor-mod handles k < 0).
+txCaesar s k = join "" [txCaesarChar c k | c <- s]
+
+txRot13 s = txCaesar s 13
+
+# txVigStep advances the key index only on letters; state is [outRev, ki].
+# (No nested lets: the native parser rejects `let ... in if ... else let ...`.)
+txVigStep st c ks kl = let out = st[0]; ki = st[1]; li = txAlphaLower.index_of(downcase c) in if li < 0 then st else txVigEnc out ki li c ks kl
+
+txVigEnc out ki li c ks kl = let sh = txAlphaLower.index_of(downcase ks[ki % kl]); nc = txAlphaLower[((li + sh) % 26)] in [[if c in txAlphaUpper then upcase nc else nc] ++ out, (ki + 1) % kl]
+
+# txVigenere encrypts with a repeating alphabetic key (key must be letters).
+txVigFinish r = join "" (reverse r[0])
+
+txVigenere s key = let ks = txChars key; kl = length ks in if kl == 0 then s else txVigFinish (foldl { |st, c| txVigStep st c ks kl } [[], 0] [c | c <- s])
+
+# ---------------------------------------------------------------- misc
+
+txTruncate s n suffix = if length s <= n then s else s.substring(0, n) ++ suffix
+
+txCharsFreq s = let cs = txChars s in dict_from [[c, txCountIn c cs] | c <- txUniqF cs]
+
+txFirstUniqueChar s = let cs = txChars s; us = [c | c <- txUniqF cs, txCountIn c cs == 1] in if length us == 0 then nil else head us
+
+# ---------------------------------------------------------------- sentences
+
+# txSentStep flushes a sentence when the previous character was a
+# terminator (. ! ?) and the current one is a space. The text fed to the
+# fold always ends with an appended space so the last sentence flushes too;
+# the initial prev is a space, which is never a terminator, so the first
+# character can never trigger a flush. (We avoid newline escapes here on
+# purpose: they misparse in non-final argument position.)
+txSentStep st c = let sents = st[0]; curRev = st[1]; prev = st[2] in if prev in ".!?" && c == " " then [sents ++ [strip (join "" (reverse curRev))], [], c] else [sents, [c] ++ curRev, c]
+
+txSentFinal r = let sents = r[0]; tailStr = join "" (reverse r[1]) in if strip tailStr == "" then sents else sents ++ [strip tailStr]
+
+# txSentences splits prose into sentences on ". ", "! " and "? ".
+txSentences text = txSentFinal (foldl { |st, c| txSentStep st c } [[], [], " "] (txChars (text ++ " ")))

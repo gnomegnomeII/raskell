@@ -1,0 +1,75 @@
+module Binary
+
+# Little-endian encoding and decoding over byte lists (0-255 per byte).
+# Pairs with read_bytes / write_bytes and the io_* byte stream functions.
+
+mask8 b = b % 256
+
+byteAt bytes i = mask8 (bytes[i])
+
+# Unsigned little-endian integers.
+u16 bytes off = byteAt bytes off + byteAt bytes (off + 1) * 256
+
+u24 bytes off = byteAt bytes off + byteAt bytes (off + 1) * 256 + byteAt bytes (off + 2) * 65536
+
+u32 bytes off = byteAt bytes off + byteAt bytes (off + 1) * 256 + byteAt bytes (off + 2) * 65536 + byteAt bytes (off + 3) * 16777216
+
+u64 bytes off = u32 bytes off + u32 bytes (off + 4) * 4294967296
+
+putU16 v = [v % 256, v / 256 % 256]
+
+putU24 v = [v % 256, v / 256 % 256, v / 65536 % 256]
+
+putU32 v = [v % 256, v / 256 % 256, v / 65536 % 256, v / 16777216 % 256]
+
+putU64 v = putU32 (v % 4294967296) ++ putU32 (v / 4294967296)
+
+# Signed views: two's complement over the unsigned decoders.
+i16 bytes off = let u = u16 bytes off in if u >= 32768 then u - 65536 else u
+
+i32 bytes off = let u = u32 bytes off in if u >= 2147483648 then u - 4294967296 else u
+
+putI16 v = if v < 0 then putU16 (v + 65536) else putU16 v
+
+putI32 v = if v < 0 then putU32 (v + 4294967296) else putU32 v
+
+# Big-endian variants, for formats that want them.
+beU16 bytes off = byteAt bytes off * 256 + byteAt bytes (off + 1)
+
+beU32 bytes off = byteAt bytes off * 16777216 + byteAt bytes (off + 1) * 65536 + byteAt bytes (off + 2) * 256 + byteAt bytes (off + 3)
+
+putBeU32 v = [v / 16777216 % 256, v / 65536 % 256, v / 256 % 256, v % 256]
+
+# Raw bytes <-> text (one byte per character; input must be single-byte).
+fromStr s = [ord c | c <- s]
+
+toStr bytes = [chr b | b <- bytes].join("")
+
+# Length-prefix framing: [u16 length][payload bytes]
+frameBytes payload = putU16 (length payload) ++ payload
+
+unframeBytes bytes = let n = u16 bytes 0 in [take n (drop 2 bytes), 2 + n]
+
+# Concatenate a list of byte lists.
+joinBytes lists = foldl (++) [] lists
+
+hexDigit n = "0123456789abcdef"[n]
+
+hexByte b = hexDigit (b / 16) ++ hexDigit (b % 16)
+
+asciiOf b = if b >= 32 && b < 127 then chr b else "."
+
+# Hex dump in 16-byte rows: "00000010  68 65 ..  |he..|"
+hexDump bytes = hexRows bytes 0
+
+hexRows bytes off =
+  if off >= length bytes
+    then []
+    else dumpRow bytes off : hexRows bytes (off + 16)
+
+dumpRow bytes off =
+  let row = [byteAt bytes i | i <- off..off + 15, i < length bytes]
+      hexPart = [hexByte b | b <- row].join(" ")
+      pad = [ "  " | _ <- 0..15 - length row ].join("")
+      ascii = [asciiOf b | b <- row].join("")
+  in sprintf "%08x  %s%s |%s|" off hexPart pad ascii

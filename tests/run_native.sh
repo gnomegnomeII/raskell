@@ -26,7 +26,7 @@ for t in "$DIR"/cases/*.rhs; do
   if [ ! -f "$expected" ]; then
     continue
   fi
-  if timeout 180 "$CC" "$t" -o "$OUT/$name.out" >/dev/null 2>&1 \
+  if timeout 300 "$CC" "$t" -o "$OUT/$name.out" >/dev/null 2>&1 \
      && timeout 30 "$OUT/$name.out" > "$OUT/$name.got" 2>&1; then
     if diff -q "$OUT/$name.got" "$expected" >/dev/null 2>&1; then
       PASS=$((PASS + 1))

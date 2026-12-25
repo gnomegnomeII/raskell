@@ -1,0 +1,180 @@
+module Sortlib
+
+# Sorting and searching algorithms, implemented as pure functions.
+# All sorts return a new ascending list; nothing is mutated in place.
+
+# ---- classic sorts ----
+
+srtInsertion xs = srtInsGo xs []
+
+srtInsGo [] acc = acc
+
+srtInsGo [x, ...rest] acc = srtInsGo rest (srtInsPos acc x)
+
+srtInsPos [] v = [v]
+
+srtInsPos [y, ...rest] v = if v <= y then [v, y] ++ rest else [y] ++ srtInsPos rest v
+
+srtSelection xs = if length xs == 0 then [] else let m = srtMinIdx xs in [xs[m]] ++ srtSelection (srtRemoveIdx xs m)
+
+srtMinIdx xs = srtMinIdxGo xs 0 0 (head xs)
+
+srtMinIdxGo [] _ best _ = best
+
+srtMinIdxGo [x, ...rest] i best bestVal = srtMinIdxGo rest (i + 1) (if x < bestVal then i else best) (if x < bestVal then x else bestVal)
+
+srtRemoveIdx xs i = [v | [k, v] <- zip (0..length xs - 1) xs, k != i]
+
+srtBubble xs = srtBubbleGo (length xs) xs
+
+srtBubbleGo n xs = if n <= 1 then xs else srtBubbleGo (n - 1) (srtBubblePass xs n)
+
+srtBubblePass xs n = srtBubbleStep xs 0 (n - 1)
+
+srtBubbleStep xs i last = if i >= last then xs else srtBubbleStep (if xs[i] > xs[i + 1] then srtSwap xs i (i + 1) else xs) (i + 1) last
+
+srtSwap h i j = [if k == i then h[j] else if k == j then h[i] else v | [k, v] <- zip (0..length h - 1) h]
+
+srtMergesort xs = if length xs <= 1 then xs else let mid = length xs / 2 in srtMerge (srtMergesort (take mid xs)) (srtMergesort (drop mid xs))
+
+srtMerge [] ys = ys
+
+srtMerge xs [] = xs
+
+srtMerge [x, ...xs] [y, ...ys] = if x <= y then [x] ++ srtMerge xs ([y] ++ ys) else [y] ++ srtMerge ([x] ++ xs) ys
+
+srtQuicksort xs = if length xs <= 1 then xs else let pivot = xs[length xs / 2] in srtQuicksort [x | x <- xs, x < pivot] ++ [x | x <- xs, x == pivot] ++ srtQuicksort [x | x <- xs, x > pivot]
+
+# ---- heap sort (min-heap built by repeated sift-up; extracts ascending) ----
+
+srtHeapsort xs = srtHeapSortGo (length xs) (srtHeapPushList [] xs)
+
+srtHeapPushList h [] = h
+
+srtHeapPushList h [x, ...rest] = srtHeapPushList (srtHeapUp (h ++ [x]) (length h)) rest
+
+srtHeapUp h i = if i <= 0 then h else let p = (i - 1) / 2 in if h[i] < h[p] then srtHeapUp (srtSwap h i p) p else h
+
+srtHeapSortGo n h = if n <= 1 then (if n == 1 then [h[0]] else []) else let swapped = srtSwap h 0 (n - 1) in [h[0]] ++ srtHeapSortGo (n - 1) (take (n - 1) (srtHeapDown swapped 0 (n - 1)))
+
+srtHeapDown h i n = let left = 2 * i + 1 in if left >= n then h else srtHeapDownStep h i left (2 * i + 2) n
+
+srtHeapDownStep h i left right n = let small = if right < n && h[right] < h[left] then right else left in if h[small] < h[i] then srtHeapDown (srtSwap h i small) small n else h
+
+# ---- radix sort for non-negative integers (stable digit buckets) ----
+
+srtRadix xs = srtRadixGo xs 1
+
+srtRadixGo xs exp = if srtRadixDone xs exp then xs else srtRadixGo (srtRadixBucket xs exp) (exp * 10)
+
+srtRadixDone xs exp = length [x | x <- xs, x / exp > 0] == 0
+
+srtRadixBucket xs exp = srtRadixGather xs [(x / exp) % 10 | x <- xs] 0
+
+srtRadixGather xs digits d = if d > 9 then [] else [x | [x, dg] <- zip xs digits, dg == d] ++ srtRadixGather xs digits (d + 1)
+
+# ---- binary search and bounds ----
+
+srtBinarySearch xs x = srchBinary xs x
+
+srchBinary xs x = srchBinaryGo xs x 0 (length xs - 1)
+
+srchBinaryGo xs x lo hi = if lo > hi then -1 else let mid = (lo + hi) / 2 in if xs[mid] == x then mid else if xs[mid] < x then srchBinaryGo xs x (mid + 1) hi else srchBinaryGo xs x lo (mid - 1)
+
+srtLowerBound xs x = srchLowerGo xs x 0 (length xs)
+
+srchLowerGo xs x lo hi = if lo >= hi then lo else let mid = (lo + hi) / 2 in if xs[mid] < x then srchLowerGo xs x (mid + 1) hi else srchLowerGo xs x lo mid
+
+srchUpperBound xs x = srtUpperBound xs x
+
+srtUpperBound xs x = srchUpperGo xs x 0 (length xs)
+
+srchUpperGo xs x lo hi = if lo >= hi then lo else let mid = (lo + hi) / 2 in if xs[mid] <= x then srchUpperGo xs x (mid + 1) hi else srchUpperGo xs x lo mid
+
+# ---- sorted-list utilities ----
+
+srtIsSorted xs = if length xs <= 1 then true else srtIsSortedGo xs
+
+srtIsSortedGo [x, y, ...rest] = if x <= y then srtIsSortedGo ([y] ++ rest) else false
+
+srtIsSortedGo [x] = true
+
+srtIsSortedGo [] = true
+
+srtDedupeSorted [] = []
+
+srtDedupeSorted [x] = [x]
+
+srtDedupeSorted [x, y, ...rest] = if x == y then srtDedupeSorted ([y] ++ rest) else [x] ++ srtDedupeSorted ([y] ++ rest)
+
+# top k: the k largest elements, biggest first
+
+srtTopK k xs = take k (reverse (srtQuicksort xs))
+
+# ---- predicate search over a list (element predicates) ----
+
+srchFirstTrue pred xs = srchFtGo pred xs 0
+
+srchFtGo pred [] _ = -1
+
+srchFtGo pred [x, ...rest] i = if pred x then i else srchFtGo pred rest (i + 1)
+
+srchLastTrue pred xs = srchLtGo pred xs (length xs - 1)
+
+srchLtGo pred xs i = if i < 0 then -1 else if pred xs[i] then i else srchLtGo pred xs (i - 1)
+
+# ---- Kadane's algorithm: max-sum contiguous subarray (non-empty) ----
+# Returns {"sum" => s, "start" => i, "end" => j} with inclusive indices.
+# An empty input yields {"sum" => 0, "start" => 0, "end" => -1}.
+
+srchMaxSubarrayKadane xs = if length xs == 0 then {"sum" => 0, "start" => 0, "end" => -1} else let v0 = head xs in srchKadaneGo (tail xs) v0 0 1 v0 0 0
+
+srchKadaneGo [] _ _ _ best bestStart bestEnd = {"sum" => best, "start" => bestStart, "end" => bestEnd}
+
+srchKadaneGo [x, ...rest] cur curStart i best bestStart bestEnd = let newCur = if cur > 0 then cur + x else x, newStart = if cur > 0 then curStart else i, better = newCur > best in srchKadaneGo rest newCur newStart (i + 1) (if better then newCur else best) (if better then newStart else bestStart) (if better then i else bestEnd)
+
+# ---- longest run of equal values (earliest run wins ties) ----
+# Returns {"len" => n, "val" => v, "start" => i}. An empty input yields
+# {"len" => 0, "val" => nil, "start" => 0}.
+
+srchLongestRun xs = if length xs == 0 then {"len" => 0, "val" => nil, "start" => 0} else let v0 = head xs in srchRunGo (tail xs) v0 1 0 1 v0 0 1
+
+srchRunGo [] _ _ _ bestLen bestVal bestStart _ = {"len" => bestLen, "val" => bestVal, "start" => bestStart}
+
+srchRunGo [x, ...rest] curVal curLen curStart bestLen bestVal bestStart i = let same = x == curVal, newLen = if same then curLen + 1 else 1, newVal = if same then curVal else x, newStart = if same then curStart else i, better = newLen > bestLen in srchRunGo rest newVal newLen newStart (if better then newLen else bestLen) (if better then newVal else bestVal) (if better then newStart else bestStart) (i + 1)
+
+# ---- two sum: indices of a pair adding to target, or [-1, -1] ----
+
+srchTwoSum xs target = srchTwoSumGo xs target 0
+
+srchTwoSumGo [] _ _ = [-1, -1]
+
+srchTwoSumGo [x, ...rest] target i = let need = target - x, j = srchLinear rest need in if j >= 0 then [i, j + 1] else srchTwoSumGo rest target (i + 1)
+
+srchLinear xs x = srchLinearGo xs x 0
+
+srchLinearGo [] _ _ = -1
+
+srchLinearGo [y, ...rest] x i = if y == x then i else srchLinearGo rest x (i + 1)
+
+# ---- exponential search on a sorted list (probe 1, 2, 4, ... then bisect) ----
+
+srchExponential xs x = if length xs == 0 then -1 else if xs[0] == x then 0 else srtExpGo xs x 1
+
+srtExpGo xs x bound = let n = length xs, hi = if bound < n then bound else n - 1, r = srchBinary (take (hi + 1) xs) x in if r >= 0 then r else if hi >= n - 1 then -1 else srtExpGo xs x (bound * 2)
+
+# ---- jump search on a sorted list (block size sqrt(n)) ----
+
+srchJump xs x = if length xs == 0 then -1 else srtJumpGo xs x (floor (sqrt (length xs))) 0 (length xs - 1)
+
+srtJumpGo xs x step lo n = if lo >= n then -1 else let raw = lo + step - 1, lastIdx = if raw < n then raw else n - 1 in if xs[lastIdx] < x then srtJumpGo xs x step (lastIdx + 1) n else srtJumpLin xs x lo lastIdx
+
+srtJumpLin xs x lo hi = if lo > hi then -1 else if xs[lo] == x then lo else srtJumpLin xs x (lo + 1) hi
+
+# ---- zip sort: sort [key, value] pairs ascending by key ----
+
+srchZipSort pairs = srtZipQs pairs
+
+srtZipQs [] = []
+
+srtZipQs [p, ...rest] = let k = p[0] in srtZipQs [q | q <- rest, q[0] < k] ++ [p] ++ srtZipQs [q | q <- rest, q[0] >= k]

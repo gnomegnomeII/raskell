@@ -25,6 +25,9 @@ Start with these:
   string buffers, and the allocator hook.
 - [ABI.md](ABI.md) - the Raskell value representation, calling convention,
   and the FFI for calling C.
+- [STDLIB.md](STDLIB.md) - every standard-library package with its API.
+- [IIDE.md](IIDE.md) - iIde, the terminal IDE that links the real
+  compiler and VM.
 
 There are also per-editor notes under `editors/` (Vim, Neovim/LazyVim,
 VSCode) if you want highlighting and diagnostics while you write code;

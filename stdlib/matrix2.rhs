@@ -1,0 +1,230 @@
+module Matrix2
+
+# ---------------------------------------------------------------------------
+# Linear algebra for Raskell, second generation.
+#
+# Matrices are lists of row lists, e.g. [[1, 2], [3, 4]].  Vectors are
+# flat lists.  All routines are pure and deterministic: every reduction
+# (pivoting, elimination, iteration) follows a fixed order, so the same
+# inputs give bit-identical outputs on every engine.
+#
+# Singular systems are reported as nil (empty list) rather than raising,
+# which keeps callers on a single code path.  LU and Cholesky assume the
+# usual existence conditions (non-zero leading minors / positive
+# definiteness) and return a best-effort result otherwise.
+# ---------------------------------------------------------------------------
+
+# ---- basic shape helpers ----
+
+mx2Cols m = if length m == 0 then 0 else length (head m)
+
+mx2Identity n = [[if i == j then 1.0 else 0.0 | j <- 0..n - 1] | i <- 0..n - 1]
+
+mx2Zeros n = [[0.0 | j <- 0..n - 1] | i <- 0..n - 1]
+
+mx2Ones n = [[1.0 | j <- 0..n - 1] | i <- 0..n - 1]
+
+mx2Transpose m = if length m == 0 then [] else [[row[i] | row <- m] | i <- 0..mx2Cols m - 1]
+
+mx2Trace m = sum [m[i][i] | i <- 0..length m - 1]
+
+mx2Frobenius m = sqrt (sum [x * x | x <- flatten m])
+
+# ---- vector / matrix arithmetic ----
+
+mx2Dot u v = sum [u[i] * v[i] | i <- 0..length u - 1]
+
+mx2MulVec m v = [mx2Dot row v | row <- m]
+
+mx2Mul a b = let bt = mx2Transpose b in [[mx2Dot row col | col <- bt] | row <- a]
+
+mx2Add a b = [[x + y | [x, y] <- zip ra rb] | [ra, rb] <- zip a b]
+
+mx2Sub a b = [[x - y | [x, y] <- zip ra rb] | [ra, rb] <- zip a b]
+
+mx2Scale c m = [[c * x | x <- row] | row <- m]
+
+mx2ScaleVec w c = [c * x | x <- w]
+
+mx2MatEq a b = a == b
+
+mx2IsZero m = mx2Frobenius m == 0.0
+
+# True when m equals its transpose (row-by-row list equality).
+mx2IsSymmetric m = foldl(\acc p -> acc && p[0] == p[1], true, zip m (mx2Transpose m))
+
+# ---- row operations and pivoting ----
+
+mx2SwapRows m i j = [if r == i then m[j] else if r == j then m[i] else row | [r, row] <- zip (0..length m - 1) m]
+
+# Index of the row >= k with the largest |m[i][k]| (squares avoid abs).
+mx2PivotGo m k best i = if i >= length m then best else if m[i][k] * m[i][k] > m[best][k] * m[best][k] then mx2PivotGo m k i (i + 1) else mx2PivotGo m k best (i + 1)
+
+mx2Pivot m k = mx2PivotGo m k k k
+
+# Same, restricted to columns >= c (for RREF).
+mx2PivotFromGo m k c best i = if i >= length m then best else if m[i][c] * m[i][c] > m[best][c] * m[best][c] then mx2PivotFromGo m k c i (i + 1) else mx2PivotFromGo m k c best (i + 1)
+
+mx2PivotFrom m k c = mx2PivotFromGo m k c k c
+
+# ---- determinant ----
+
+# Minor: delete row r and column c.
+mx2Minor m r c = [[v | [k, v] <- zip (0..length row - 1) row, k != c] | [i, row] <- zip (0..length m - 1) m, i != r]
+
+# Eliminate column k below (and above) the pivot row, keeping row k.
+mx2ElimCol m k = let piv = m[k] in [[if i == k then piv[j] else row[j] - piv[j] * (row[k] / piv[k]) | j <- 0..length row - 1] | [i, row] <- zip (0..length m - 1) m]
+
+mx2ProdDiag m = foldl(\acc i -> acc * m[i][i], 1.0, [0..length m - 1])
+
+mx2LuDetGo m k sign = if k >= length m then sign * mx2ProdDiag m else mx2LuDetGo2 m k sign
+
+mx2LuDetGo2 m k sign = let p = mx2Pivot m k in if m[p][k] == 0.0 then 0.0 else if p == k then mx2LuDetGo (mx2ElimCol m k) (k + 1) sign else mx2LuDetGo (mx2ElimCol (mx2SwapRows m k p) k) (k + 1) (0.0 - sign)
+
+# Gaussian elimination with partial pivoting (n >= 5).
+mx2LuDet m = mx2LuDetGo m 0 1.0
+
+# Cofactor expansion for n <= 4, LU elimination above that.
+mx2Det m = let n = length m in if n == 0 then 0.0 else if n == 1 then m[0][0] else if n == 2 then m[0][0] * m[1][1] - m[0][1] * m[1][0] else if n == 3 then m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]) else if n == 4 then sum [if j % 2 == 0 then m[0][j] * mx2Det (mx2Minor m 0 j) else 0.0 - m[0][j] * mx2Det (mx2Minor m 0 j) | j <- 0..3] else mx2LuDet m
+
+# ---- Gauss-Jordan inverse ----
+
+# Augment m with the identity on the right.
+mx2AugId m = [[if j < length row then row[j] else if j == length row + i then 1.0 else 0.0 | j <- 0..2 * length m - 1] | [i, row] <- zip (0..length m - 1) m]
+
+# One Gauss-Jordan sweep on column k: normalise the pivot row and
+# eliminate that column from every other row.  Returns [] on a zero pivot.
+mx2GJStep aug k = let p = mx2Pivot aug k; a2 = mx2SwapRows aug k p; pv = a2[k][k] in if pv == 0.0 then [] else [if i == k then [v / pv | v <- row] else [row[j] - row[k] / pv * a2[k][j] | j <- 0..length row - 1] | [i, row] <- zip (0..length a2 - 1) a2]
+
+mx2GJ aug k = if k >= length aug then aug else let s = mx2GJStep aug k in if length s == 0 then [] else mx2GJ s (k + 1)
+
+# Inverse via Gauss-Jordan; nil when the matrix is singular.
+mx2Inverse m = let n = length m; augF = mx2GJ (mx2AugId m) 0 in if length augF == 0 then nil else [[row[j] | j <- n..2 * n - 1] | row <- augF]
+
+# Solve A x = b for a vector b; nil when A is singular.
+mx2Solve a b = let inv = mx2Inverse a in if inv == nil then nil else [mx2Dot row b | row <- inv]
+
+# ---- LU decomposition (Doolittle, no pivoting) ----
+
+# Next U: eliminate column k below the pivot using the current U.
+mx2LUNext u k n = [if i > k then [u[i][j] - u[i][k] / u[k][k] * u[k][j] | j <- 0..n - 1] else row | [i, row] <- zip (0..n - 1) u]
+
+# Next L: record the multipliers used for column k (unit diagonal).
+mx2LUNextL u l k n = [[if i > k && j == k then u[i][k] / u[k][k] else l[i][j] | j <- 0..n - 1] | [i, row] <- zip (0..n - 1) l]
+
+mx2LUGo u l k n = if k >= n then [l, u] else if u[k][k] == 0.0 then [l, u] else mx2LUGo (mx2LUNext u k n) (mx2LUNextL u l k n) (k + 1) n
+
+# Doolittle LU: returns [L, U] with A = L * U (L unit lower triangular).
+# Stops early (leaving the factorisation incomplete) on a zero pivot;
+# use partial-pivoting routines when leading minors may vanish.
+mx2LU m = let n = length m in mx2LUGo m (mx2Identity n) 0 n
+
+# ---- Cholesky decomposition ----
+
+# Schur complement candidate s = A[j][j] - sum_k L[j][k]^2 for column j.
+mx2CholS m l j = m[j][j] - sum [l[j][k] * l[j][k] | k <- 0..j - 1]
+
+# Fill column j of L; returns [] when the diagonal candidate is <= 0
+# (the matrix is not positive definite).
+mx2CholStep m l j n = if mx2CholS m l j <= 0.0 then [] else [[if i == j && k == j then sqrt (mx2CholS m l j) else if i > j && k == j then (m[i][j] - sum [l[i][p] * l[j][p] | p <- 0..j - 1]) / sqrt (mx2CholS m l j) else v | [k, v] <- zip (0..n - 1) l[i]] | [i, row] <- zip (0..n - 1) l]
+
+mx2CholeskyGo m l j n = if j >= n then l else mx2CholeskyGo2 m l j n
+
+mx2CholeskyGo2 m l j n = let step = mx2CholStep m l j n in if length step == 0 then [] else mx2CholeskyGo m step (j + 1) n
+
+# Lower-triangular L with A = L * L^T for symmetric positive definite A;
+# nil when A is not positive definite.
+mx2Cholesky m = let n = length m; res = mx2CholeskyGo m (mx2Zeros n) 0 n in if length res == 0 then nil else res
+
+# ---- eigenvalues by power iteration ----
+
+# Euclidean normalisation (unit 2-norm); assumes w is not the zero vector.
+mx2NormVec w = let s = sqrt (mx2Dot w w) in mx2ScaleVec w (1.0 / s)
+
+mx2PowerIter m v k = if k == 0 then v else mx2PowerIter m (mx2NormVec (mx2MulVec m v)) (k - 1)
+
+# Rayleigh quotient (v^T M v) / (v^T v) at the converged vector.
+mx2Rayleigh m v = mx2Dot (mx2MulVec m v) v / mx2Dot v v
+
+# Flat vector of n ones (the power-iteration start vector).
+mx2VecOnes n = [1.0 | i <- 0..n - 1]
+
+# Dominant eigenvalue estimate and its (unit 2-norm) eigenvector, as
+# [lambda, v].  Requires a dominant eigenvalue and a non-nilpotent start.
+mx2EigenPower m = let v = mx2PowerIter m (mx2VecOnes (length m)) 100 in [mx2Rayleigh m v, v]
+
+# ---- rank and RREF ----
+
+mx2RowNearZero row = foldl(\a x -> a && x < 1e-9 && x > 0.0 - 1e-9, true, row)
+
+mx2RREFGo3 m k c = let p = mx2PivotFrom m k c; a2 = mx2SwapRows m k p; a3 = [if i == k then [v / a2[k][c] | v <- row] else row | [i, row] <- zip (0..length a2 - 1) a2]; a4 = [if i == k then r else [r[j] - r[c] * a3[k][j] | j <- 0..length r - 1] | [i, r] <- zip (0..length a3 - 1) a3] in if m[p][c] * m[p][c] < 1e-18 then mx2RREFGo m k (c + 1) else mx2RREFGo a4 (k + 1) (c + 1)
+
+mx2RREFGo m k c = if k >= length m then m else if c >= mx2Cols m then m else mx2RREFGo3 m k c
+
+# Reduced row echelon form (partial pivoting, 1e-18 pivot threshold).
+mx2RREF m = mx2RREFGo m 0 0
+
+# Number of pivots in the RREF, i.e. the matrix rank.
+mx2Rank m = length (reject(\row -> mx2RowNearZero row, mx2RREF m))
+
+# ---- cofactors, adjugate, powers ----
+
+# Cofactor C_ij = (-1)^(i+j) * det(minor i j).
+mx2Cofactor m i j = if (i + j) % 2 == 0 then mx2Det (mx2Minor m i j) else 0.0 - mx2Det (mx2Minor m i j)
+
+# Adjugate matrix: det(A) * A^-1 (nil for singular A).
+mx2Adjugate a = let d = mx2Det a; inv = mx2Inverse a in if inv == nil then nil else mx2Scale d inv
+
+# Integer matrix power by squaring; negative exponents invert first.
+mx2PowGo m e acc = if e == 0 then acc else if e % 2 == 0 then mx2PowGo (mx2Mul m m) (e / 2) acc else mx2PowGo (mx2Mul m m) ((e - 1) / 2) (mx2Mul acc m)
+
+mx2PowNeg m e = let inv = mx2Inverse m in if inv == nil then nil else mx2PowGo inv e (mx2Identity (length m))
+
+mx2Pow m e = if e < 0 then mx2PowNeg m (0 - e) else mx2PowGo m e (mx2Identity (length m))
+
+# ---- structural tests ----
+
+# All entries strictly below the diagonal are exactly zero.
+mx2IsUpperTriangular m = foldl(\a x -> a && x == 0.0, true, flatten [[m[i][j] | j <- 0..i - 1] | [i, row] <- zip (0..length m - 1) m])
+
+# All entries strictly above the diagonal are exactly zero.
+mx2IsLowerTriangular m = foldl(\a x -> a && x == 0.0, true, flatten [[m[i][j] | j <- i + 1..mx2Cols m - 1] | [i, row] <- zip (0..length m - 1) m])
+
+mx2IsDiagonal m = mx2IsUpperTriangular m && mx2IsLowerTriangular m
+
+# Q^T Q = I (exact float equality; use for well-scaled matrices).
+mx2IsOrthogonal m = mx2MatEq (mx2Mul (mx2Transpose m) m) (mx2Identity (length m))
+
+# ---- vectors and block structures ----
+
+mx2ZerosVec n = [0.0 | i <- 0..n - 1]
+
+# Solve A x = b for a list of right-hand sides (each result nil-able).
+mx2SolveVecs a bs = map(\b -> mx2Solve a b, bs)
+
+# One row of the Kronecker product: blocks a[i][c] * b[r] flattened.
+mx2KronRow a b i r = flatten (map(\c -> [a[i][c] * x | x <- b[r]]) [0..mx2Cols a - 1])
+
+# Kronecker product A (x) B for block-compatible shapes.
+mx2Kron a b = let pb = length b in [mx2KronRow a b (i / pb) (i % pb) | i <- 0..pb * length a - 1]
+
+# ---- Gram-Schmidt orthonormalisation of a list of vectors ----
+
+# Element-wise vector subtraction.
+mx2SubV a b = [x - y | [x, y] <- zip a b]
+
+# Projection of w onto u: (w.u / u.u) u.
+mx2Proj u w = mx2ScaleVec u (mx2Dot w u / mx2Dot u u)
+
+# One orthonormal vector: v minus its projections onto all previous ones.
+mx2OrthoStep prev v = mx2NormVec (foldl(\w u -> mx2SubV w (mx2Proj u v)) v prev)
+
+# Orthonormalise a list of linearly independent vectors (rows of the
+# result are the q vectors, in order).
+mx2GramSchmidt vs = foldl(\acc v -> acc ++ [mx2OrthoStep acc v]) [] vs
+
+# True when m is exactly the n x n identity.
+mx2IsIdentity m = mx2MatEq m (mx2Identity (length m))
+
+# True when m has a non-zero determinant path to an inverse.
+mx2IsInvertible m = if mx2Inverse m == nil then false else true

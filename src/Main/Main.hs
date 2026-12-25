@@ -36,7 +36,7 @@ import System.Process (rawSystem)
 import qualified Data.ByteString as BS
 
 versionStr :: String
-versionStr = "Raskell 1.1.0"
+versionStr = "Raskell 1.2.0"
 
 usage :: String
 usage = unlines
@@ -128,6 +128,7 @@ dispatch ["--run-asm", file] = runAsmFile file
 dispatch ["--encode", file] = encodeFileAsm file
 dispatch ["--exe", file, "-o", out] = nativeExe file (Just out)
 dispatch ["--exe", file] = nativeExe file Nothing
+dispatch ("--debug":rest) = debugDispatch rest
 dispatch ["--eval", src] = runProgram src
 dispatch ["-"] = do
   src <- getContents
@@ -459,3 +460,18 @@ stripStrAndComments s = go s
     dropLine [] = []
     dropLine s'@('\n' : _) = s'
     dropLine (_ : cs) = dropLine cs
+
+debugDispatch :: [String] -> IO ()
+debugDispatch rest = do
+  let file = case rest of
+        (f : _) -> f
+        [] -> ""
+      trace = "--trace" `elem` rest
+      breaks = [ takeWhile (/= ' ') (drop (length "--break=") a) | a <- rest, "--break=" `isPrefixOf'` a ]
+  if null file || "-" `isPrefixOf'` file
+    then putStrLn "usage: raskell --debug file.rhs [--break=fn]... [--trace]"
+    else do
+      src <- readFile file
+      runProgramDebug src [] trace breaks
+  where
+    isPrefixOf' p x = take (length p) x == p

@@ -1,0 +1,121 @@
+module Struct
+
+# Core data structures written in Raskell: heaps, LRU caches, union-find,
+# tries, binary search trees, bitsets and a ring deque. Everything here is
+# pure: values are returned rather than mutated in place.
+
+# ---- binary min-heap (list of values in heap order) ----
+
+heapNew = []
+
+heapSize h = length h
+
+heapIsEmpty h = length h == 0
+
+heapPush h v = heapSiftUp (h ++ [v]) (length h)
+
+heapSiftUp h i = if i <= 0 then h else let p = (i - 1) / 2 in if h[p] <= h[i] then h else heapSiftUp (heapSwap h i p) p
+
+heapSwap h i j = [if k == i then h[j] else if k == j then h[i] else v | [k, v] <- zip (0..length h - 1) h]
+
+heapPeek h = if length h == 0 then nil else h[0]
+
+heapPop h = if length h <= 1 then [] else heapSiftDown (take (length h - 1) (heapSwap h 0 (length h - 1))) 0
+
+heapSiftDown h i = let left = 2 * i + 1 in if left >= length h then h else heapSiftDownStep h i left (2 * i + 2)
+
+heapSiftDownStep h i left right = let smaller = if right < length h && h[right] < h[left] then right else left in if h[smaller] < h[i] then heapSiftDown (heapSwap h i smaller) smaller else h
+
+heapFromList xs = heapPushList [] xs
+
+heapPushList h [] = h
+
+heapPushList h [x, ...rest] = heapPushList (heapPush h x) rest
+
+heapSortedList xs = heapDrain (heapFromList xs) []
+
+heapDrain h acc = if length h == 0 then acc else heapDrain (heapPop h) (acc ++ [heapPeek h])
+
+# ---- LRU cache (dict values + recency order, oldest first) ----
+# The order list keeps the least-recently-used key first and the
+# most-recently-used key last; eviction drops from the front.
+
+lruNew cap = {"cap" => cap, "vals" => dict_from([]), "order" => []}
+
+lruGet cache key = if cache["vals"].has_key?(key) then {"val" => cache["vals"].get(key), "cache" => lruPut cache key (cache["vals"].get(key))} else {"val" => nil, "cache" => cache}
+
+lruPut cache key v = let order0 = [k | k <- cache["order"], k != key] ++ [key], kept = if length order0 > cache["cap"] then drop (length order0 - cache["cap"]) order0 else order0 in {"cap" => cache["cap"], "vals" => dict_from [[k, if k == key then v else cache["vals"].get(k)] | k <- kept], "order" => kept}
+
+lruKeys cache = cache["order"]
+
+lruSize cache = length cache["order"]
+
+# ---- union-find (find over a parent dict; union compresses paths) ----
+
+ufNew n = dict_from [[i, i] | i <- 0..n - 1]
+
+ufFind parent x = let p = parent.get(x) in if p == x then x else ufFind parent p
+
+ufUnion parent a b = let ra = ufFind parent a, rb = ufFind parent b in if ra == rb then parent else dict_from [[k, if k == ra then rb else ufFind parent v] | [k, v] <- parent.to_a()]
+
+ufConnected parent a b = ufFind parent a == ufFind parent b
+
+ufGroups parent = length (uniq [ufFind parent k | [k, v] <- parent.to_a()])
+
+# ---- trie (nested dicts, one level per character) ----
+
+trieNew = dict_from([])
+
+trieInsert node word = if length word == 0 then dict_from ([[k, v] | [k, v] <- node.to_a(), k != "end"] ++ [["end", true]]) else let c = word.substring(0, 1), rest = word.substring(1), child = node.get(c) in if child == nil then dict_from (node.to_a() ++ [[c, trieInsert trieNew rest]]) else dict_from [[k, if k == c then trieInsert child rest else v] | [k, v] <- node.to_a()]
+
+trieContains node word = if length word == 0 then node.get("end") == true else let c = word.substring(0, 1), child = node.get(c) in if child == nil then false else trieContains child word.substring(1)
+
+trieStartsWith node prefix = if length prefix == 0 then true else let c = prefix.substring(0, 1), child = node.get(c) in if child == nil then false else trieStartsWith child prefix.substring(1)
+
+# ---- binary search tree (nested dicts: val, left, right; no duplicates) ----
+
+bstNew = nil
+
+bstInsert node v = if node == nil then {"val" => v, "left" => nil, "right" => nil} else if v < node["val"] then {"val" => node["val"], "left" => bstInsert node["left"] v, "right" => node["right"]} else if v > node["val"] then {"val" => node["val"], "left" => node["left"], "right" => bstInsert node["right"] v} else node
+
+bstContains node v = if node == nil then false else if v == node["val"] then true else if v < node["val"] then bstContains node["left"] v else bstContains node["right"] v
+
+bstMin node = if node["left"] == nil then node["val"] else bstMin node["left"]
+
+bstMax node = if node["right"] == nil then node["val"] else bstMax node["right"]
+
+bstToList node = if node == nil then [] else bstToList node["left"] ++ [node["val"]] ++ bstToList node["right"]
+
+bstSize node = if node == nil then 0 else 1 + bstSize node["left"] + bstSize node["right"]
+
+bstHeight node = if node == nil then 0 else let a = bstHeight node["left"], b = bstHeight node["right"] in 1 + (if a > b then a else b)
+
+# ---- bitset (list of booleans, index = bit position) ----
+
+bitNew n = [false | i <- 0..n - 1]
+
+bitSet bits i = [if k == i then true else v | [k, v] <- zip (0..length bits - 1) bits]
+
+bitClear bits i = [if k == i then false else v | [k, v] <- zip (0..length bits - 1) bits]
+
+bitTest bits i = bits[i]
+
+bitCount bits = length [x | x <- bits, x == true]
+
+bitFlip bits i = [if k == i then v == false else v | [k, v] <- zip (0..length bits - 1) bits]
+
+# ---- ring deque (fixed-capacity buffer; pushes are dropped when full) ----
+
+dqNew n = {"buf" => [nil | i <- 0..n - 1], "n" => 0, "head" => 0, "cap" => n}
+
+dqSize d = d["n"]
+
+dqPushLeft d v = if d["n"] >= d["cap"] then d else let nh = (d["head"] - 1 + d["cap"]) % d["cap"] in {"buf" => [if k == nh then v else x | [k, x] <- zip (0..d["cap"] - 1) d["buf"]], "n" => d["n"] + 1, "head" => nh, "cap" => d["cap"]}
+
+dqPushRight d v = if d["n"] >= d["cap"] then d else let ti = (d["head"] + d["n"]) % d["cap"] in {"buf" => [if k == ti then v else x | [k, x] <- zip (0..d["cap"] - 1) d["buf"]], "n" => d["n"] + 1, "head" => d["head"], "cap" => d["cap"]}
+
+dqPopLeft d = if d["n"] == 0 then {"val" => nil, "dq" => d} else {"val" => d["buf"][d["head"]], "dq" => {"buf" => [if k == d["head"] then nil else x | [k, x] <- zip (0..d["cap"] - 1) d["buf"]], "n" => d["n"] - 1, "head" => (d["head"] + 1) % d["cap"], "cap" => d["cap"]}}
+
+dqPopRight d = if d["n"] == 0 then {"val" => nil, "dq" => d} else let ti = (d["head"] + d["n"] - 1) % d["cap"] in {"val" => d["buf"][ti], "dq" => {"buf" => [if k == ti then nil else x | [k, x] <- zip (0..d["cap"] - 1) d["buf"]], "n" => d["n"] - 1, "head" => d["head"], "cap" => d["cap"]}}
+
+dqToList d = [d["buf"][(d["head"] + i) % d["cap"]] | i <- 0..d["n"] - 1]

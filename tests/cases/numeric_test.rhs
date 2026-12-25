@@ -1,0 +1,325 @@
+import ../../stdlib/rational
+import ../../stdlib/complex2
+import ../../stdlib/calculus
+import ../../stdlib/matrix2
+
+fm x = sprintf("%.6f", x)
+fmtRow row = join(map(\x -> sprintf("%.4f", x), row), ", ")
+fmtM m = join(map(fmtRow, m), " | ")
+
+# ---- rational: construction, normalisation, arithmetic ----
+puts(ratToStr (ratMake 4 2))
+puts(ratToStr (ratMake(6, 0 - 4)))
+puts(ratToStr (ratMake(0 - 6) 4))
+puts(ratEq (ratMake(6, 0 - 4)) (ratMake(0 - 6) 4))
+puts(ratToStr (ratAdd (ratMake 1 3) (ratMake 1 6)))
+puts(ratEq (ratAdd (ratMake 1 3) (ratMake 1 6)) (ratMake 1 2))
+puts(ratToStr (ratSub (ratMake 1 2) (ratMake 1 3)))
+puts(ratToStr (ratMul (ratMake 1 3) (ratMake 3 1)))
+puts(ratEq (ratMul (ratMake 1 3) (ratMake 3 1)) (ratFromInt 1))
+puts(ratToStr (ratDiv (ratMake 1 2) (ratMake 3 4)))
+puts(ratEq (ratAdd (ratAdd (ratMake 1 2) (ratMake 1 3)) (ratMake 1 6)) (ratAdd (ratMake 1 2) (ratAdd (ratMake 1 3) (ratMake 1 6))))
+puts(ratEq (ratMul (ratAdd (ratMake 1 2) (ratMake 1 3)) (ratMake 1 5)) (ratAdd (ratMul (ratMake 1 2) (ratMake 1 5)) (ratMul (ratMake 1 3) (ratMake 1 5))))
+puts(ratCmp (ratMake 1 2) (ratMake 1 3))
+puts(ratCmp (ratMake 1 3) (ratMake 1 2))
+puts(ratCmp (ratMake 1 2) (ratMake 2 4))
+puts(fm (ratToFloat (ratMake 22 7)))
+puts(ratToStr (ratReciprocal (ratMake(0 - 3) 7)))
+puts(ratEq (ratMul (ratReciprocal (ratMake 3 7)) (ratMake 3 7)) (ratFromInt 1))
+
+# ---- rational: rounding and conversion ----
+puts(ratFloor (ratMake 7 2))
+puts(ratFloor (ratMake(0 - 7) 2))
+puts(ratCeil (ratMake 7 2))
+puts(ratCeil (ratMake(0 - 7) 2))
+puts(ratTrunc (ratMake(0 - 7) 2))
+puts(ratToInt (ratMake 4 2))
+puts(ratIsInt (ratMake 4 2))
+puts(ratIsZero (ratMake 0 9))
+puts(ratToStrShort (ratFromInt 5))
+puts(ratToStrShort (ratMake 3 4))
+puts(biToStr (ratToBig (ratMake 7 2)))
+puts(biToStr (ratToBig (ratMake(0 - 7) 2)))
+
+# ---- rational: continued fractions ----
+puts(ratContFrac (ratMake 355 113) 8)
+puts(ratEq (ratFromContFrac (ratContFrac (ratMake 355 113) 7)) (ratMake 355 113))
+puts(ratToStr (ratFromContFrac [3, 7]))
+puts(ratToStr (ratFromContFrac []))
+puts(ratToStr (ratPow (ratMake 2 3) 3))
+puts(ratToStr (ratPow (ratMake 2 3) (0 - 2)))
+puts(ratToStr (ratMediant (ratMake 1 3) (ratMake 1 2)))
+puts(ratToStr (ratSumList (map (\x -> ratMake 1 x) [2, 3, 6])))
+puts(ratToStr (ratProdList (map (\x -> ratMake 1 x) [2, 3])))
+puts(ratToStr (ratMeanList (map (\x -> ratMake 1 x) [2, 3])))
+puts(ratToStr (ratHarmonic 5))
+puts(ratToStr (ratPiApprox 7))
+puts(fm (ratSqrtFloat (ratMake 2 1)))
+
+# ---- complex: basic arithmetic ----
+puts(cxToStr (cxMul [1.0, 2.0] [3.0, 4.0]))
+puts(cxToStr (cxAdd [1.0, 2.0] [3.0, 4.0]))
+puts(cxToStr (cxSub [1.0, 2.0] [3.0, 4.0]))
+puts(cxToStr (cxDiv [1.0, 2.0] [3.0, 4.0]))
+puts(cxToStr (cxConj [1.0, 2.0]))
+puts(cxToStr (cxNeg [1.0, 2.0]))
+puts(fm (cxAbs [3.0, 4.0]))
+puts(fm (cxNorm2 [3.0, 4.0]))
+puts(fm (cxArg [0.0, 1.0]))
+puts(fm (cxArg [0.0 - 1.0, 0.0]))
+puts(fm (cxArg [0.0 - 1.0, 0.0 - 1.0]))
+puts(fm (cxArg [1.0, 0.0]))
+puts(cxRe [3.5, 2.5])
+puts(cxIm [3.5, 2.5])
+puts(cxIsZero (cxFromInt 0))
+puts(cxIsReal [5.0, 0.0])
+
+# ---- complex: exp, log, powers, roots ----
+puts(cxToStr (cxExp [0.0, 3.141592653589793]))
+puts(cxToStr (cxExp [1.0, 0.0]))
+puts(cxToStr (cxExpI 3.141592653589793))
+puts(cxDist (cxAdd (cxExp [0.0, 3.141592653589793]) [1.0, 0.0]) [0.0, 0.0] < 1e-9)
+puts(cxToStr (cxLog [2.718281828459045, 0.0]))
+puts(fm (cxLnReal 2.0))
+puts(fm (cxLnReal 0.5))
+puts(cxToStr (cxPowInt [2.0, 0.0] 10))
+puts(cxToStr (cxPowInt [0.0, 1.0] 2))
+puts(cxToStr (cxPow [0.0, 1.0] [2.0, 0.0]))
+puts(cxToStr (cxSqrt [3.0, 4.0]))
+puts(cxDist (cxMul (cxSqrt [3.0, 4.0]) (cxSqrt [3.0, 4.0])) [3.0, 4.0] < 1e-9)
+puts(cxToStr (cxMul (cxInv [3.0, 4.0]) [3.0, 4.0]))
+puts(cxToStr (cxRoot [4.0, 0.0] 2))
+puts(cxToStr (cxLog10 [100.0, 0.0]))
+puts(cxToStr (cxFromPolar 2.0 0.0))
+pt = cxToPolar [0.0, 3.0]
+puts(fm pt[0])
+puts(fm pt[1])
+
+# ---- complex: trig (own Taylor series) ----
+puts(fm (cxCosReal 0.0))
+puts(fm (cxSinReal 0.0))
+puts(fm (cxSinReal 1.5707963267948966))
+puts(fm (cxCosReal 1.0))
+puts(fm (cxSinReal 1.0))
+puts(fm (cxCosReal 1.0 * cxCosReal 1.0 + cxSinReal 1.0 * cxSinReal 1.0))
+puts(cxToStr (cxCos [0.0, 1.0]))
+puts(cxToStr (cxSin [0.0, 1.0]))
+puts(cxToStr (cxTan [0.0, 0.0]))
+puts(cxToStr (cxCosh [0.0, 0.0]))
+puts(cxToStr (cxSinh [0.0, 1.0]))
+
+# ---- complex: geometry helpers ----
+puts(cxToStr (cxNormalize [3.0, 4.0]))
+puts(fm (cxDist [0.0, 0.0] [3.0, 4.0]))
+puts(cxToStr (cxLerp [0.0, 0.0] [2.0, 4.0] 0.5))
+puts(fm (cxDotReal [1.0, 2.0] [3.0, 4.0]))
+puts(fm (cxCrossReal [1.0, 0.0] [0.0, 1.0]))
+
+# ---- calculus: quadrature ----
+sq = \x -> x * x
+cube = \x -> x * x * x
+puts(fm (calSimpson sq 0.0 1.0 100))
+puts(fm (calSimpson sq 0.0 1.0 99))
+puts(fm (calTrapezoid sq 0.0 1.0 100))
+puts(fm (calMidpoint sq 0.0 1.0 100))
+puts(fm (calRomberg sq 0.0 1.0 5))
+puts(fm (calSimpson38 sq 0.0 1.0 99))
+puts(fm (calSimpson (\x -> cxSinReal x) 0.0 3.141592653589793 200))
+puts(fm (calSimpson (\x -> cxExpReal x) 0.0 1.0 100))
+puts(fm (calSimpson (\x -> sqrt x) 1.0 4.0 200))
+puts(fm (calArcLength sq 0.0 1.0 100))
+
+# ---- calculus: derivatives and roots ----
+puts(fm (calDerivative cube 2.0))
+puts(fm (calSecondDeriv cube 2.0))
+puts(fm (calNewton (\x -> x * x - 2.0) (\x -> 2.0 * x) 1.0 20))
+puts(fm (calBisection (\x -> x * x - 2.0) 1.0 2.0 40))
+puts(fm (calSecant (\x -> x * x - 2.0) 1.0 2.0 30))
+puts(fm (calFixedPoint (\x -> (x + 2.0) / 3.0) 0.0 30))
+puts(fm (calFixedPointDamped (\x -> (x + 2.0) / 3.0) 0.0 40 0.5))
+
+# ---- calculus: ODE integration ----
+puts(fm (calRK4 (\x y -> x) 0.0 0.0 0.01 100))
+puts(fm (calEuler (\x y -> x) 0.0 0.0 0.01 100))
+puts(fm (calRK4 (\x y -> 0.0 - y) 0.0 1.0 0.01 100))
+puts(fm (calRK4 (\x y -> 0.0 - x * y) 0.0 1.0 0.01 100))
+
+# ---- calculus: interpolation and series ----
+puts(fm (calLagrangeInterp [[0.0, 1.0], [1.0, 3.0], [2.0, 2.0]] 1.5))
+puts(fm (calLerp 0.0 10.0 0.25))
+pts = [[0.0, 0.0], [1.0, 2.0], [2.0, 1.0]]
+puts(fm (calSplineEval pts 0.5))
+puts(fm (calSplineEval pts 1.5))
+puts(fm (calSplineEval pts 2.5))
+puts(fm (calSumSeries (\i -> 1.0 / to_f ((i + 1) * (i + 1))) 100))
+puts(fm (calSumSeriesTol (\i -> 1.0 / (2.0 ** to_f i)) 1e-9 60))
+
+# ---- matrix: determinants ----
+a2 = [[1.0, 2.0], [3.0, 4.0]]
+a3 = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]]
+a4 = [[2.0, 0.0, 1.0, 0.0], [1.0, 3.0, 0.0, 1.0], [0.0, 1.0, 2.0, 0.0], [3.0, 0.0, 0.0, 2.0]]
+a5 = [[2.0, 1.0, 0.0, 0.0, 0.0], [0.0, 2.0, 1.0, 0.0, 0.0], [0.0, 0.0, 2.0, 1.0, 0.0], [0.0, 0.0, 0.0, 2.0, 1.0], [0.0, 0.0, 0.0, 0.0, 2.0]]
+puts(fm (mx2Det a2))
+puts(fm (mx2Det a3))
+puts(fm (mx2Det a4))
+puts(fm (mx2Det a5))
+puts(fm (mx2Det (mx2Identity 3)))
+puts(fm (mx2Det [[0.0, 1.0], [1.0, 0.0]]))
+
+# ---- matrix: inverse and solve ----
+inv = mx2Inverse a2
+puts(fmtM (mx2Mul a2 inv))
+puts(fmtM inv)
+puts(mx2Inverse [[1.0, 2.0], [2.0, 4.0]] == nil)
+sol = mx2Solve a2 [5.0, 11.0]
+puts(fm sol[0])
+puts(fm sol[1])
+adjA = [[2.0, 1.0], [1.0, 3.0]]
+puts(fmtM (mx2Adjugate adjA))
+puts(fmtM (mx2Mul adjA (mx2Adjugate adjA)))
+puts(fmtM (mx2SolveVecs adjA [[1.0, 0.0], [0.0, 1.0]]))
+
+# ---- matrix: LU and Cholesky ----
+lu = mx2LU [[4.0, 3.0], [6.0, 3.0]]
+puts(fmtM lu[0])
+puts(fmtM lu[1])
+puts(fmtM (mx2Mul lu[0] lu[1]))
+chol = mx2Cholesky [[4.0, 2.0], [2.0, 3.0]]
+puts(fmtM chol)
+puts(fmtM (mx2Mul chol (mx2Transpose chol)))
+puts(mx2Cholesky [[1.0, 2.0], [2.0, 1.0]] == nil)
+
+# ---- matrix: eigenvalue by power iteration ----
+ep = mx2EigenPower [[2.0, 1.0], [1.0, 2.0]]
+puts(fm ep[0])
+puts(fmtM [ep[1]])
+ep2 = mx2EigenPower [[4.0, 1.0], [1.0, 3.0]]
+puts(fm ep2[0])
+
+# ---- matrix: basic operations ----
+puts(fm (mx2Trace a3))
+puts(fmtM (mx2Transpose a3))
+puts(fmtM (mx2Mul a2 a2))
+puts(fmtRow (mx2MulVec a2 [1.0, 1.0]))
+puts(fmtM (mx2Identity 3))
+puts(fmtM (mx2Add a2 a2))
+puts(fmtM (mx2Sub a2 a2))
+puts(fmtM (mx2Scale 2.0 a2))
+puts(fmtM (mx2Pow adjA 2))
+puts(fmtM (mx2Pow adjA 0))
+puts(fmtM (mx2Pow adjA (0 - 1)))
+puts(fmtM (mx2Kron [[1.0, 2.0], [3.0, 4.0]] (mx2Identity 2)))
+puts(fm (mx2Frobenius [[3.0, 4.0]]))
+puts(fmtRow (mx2VecOnes 3))
+puts(fmtRow (mx2ZerosVec 2))
+
+# ---- matrix: structural tests, rank, RREF ----
+puts(mx2IsSymmetric [[1.0, 2.0], [2.0, 3.0]])
+puts(mx2IsSymmetric a2)
+puts(mx2IsUpperTriangular [[1.0, 2.0], [0.0, 3.0]])
+puts(mx2IsLowerTriangular [[1.0, 2.0], [0.0, 3.0]])
+puts(mx2IsDiagonal [[1.0, 0.0], [0.0, 3.0]])
+puts(mx2IsOrthogonal [[0.0, -1.0], [1.0, 0.0]])
+puts(mx2IsZero (mx2Zeros 2))
+puts(fmtM (mx2Ones 2))
+puts(mx2Rank [[1.0, 2.0], [2.0, 4.0]])
+puts(mx2Rank [[1.0, 2.0, 3.0], [0.0, 1.0, 4.0], [2.0, 2.0, 9.0]])
+puts(fmtM (mx2RREF [[1.0, 2.0], [2.0, 4.0]]))
+puts(fmtM (mx2RREF [[2.0, 1.0], [1.0, 3.0]]))
+puts(fmtM (mx2RREF [[0.0, 0.0], [0.0, 0.0]]))
+puts(fm (mx2Cofactor adjA 0 0))
+puts(fm (mx2Cofactor adjA 0 1))
+
+# ---- complex: roots of unity, DFT, polynomial evaluation ----
+puts(join(map cxToStr (cxRootsOfUnity 4), " "))
+dftC = cxDft [[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]]
+puts(join(map cxToStr dftC, " "))
+v = [[1.0, 0.0], [2.0, 0.0], [0.0 - 1.0, 1.0], [0.5, 0.0]]
+w = cxIdft (cxDft v)
+puts(cxDist w[0] [1.0, 0.0] < 1e-9)
+puts(cxDist w[2] [0.0 - 1.0, 1.0] < 1e-9)
+puts(cxToStr (cxPolyEval [[1.0, 0.0], [0.0 - 2.0, 0.0], [3.0, 0.0]] [2.0, 0.0]))
+puts(cxToStr (cxPolyEval [[2.0, 0.0], [0.0 - 1.0, 0.0]] [1.0, 1.0]))
+
+# ---- calculus: trajectories ----
+traj = calRK4Trajectory (\x y -> 0.0 - y) 0.0 1.0 0.5 4
+puts(length traj)
+puts(join(map(\st -> fm st[1], traj), ", "))
+etraj = calEulerTrajectory (\x y -> x) 0.0 0.0 0.5 4
+puts(join(map(\st -> fm st[1], etraj), ", "))
+
+# ---- matrix: Gram-Schmidt, identity test, 3x3 decompositions ----
+gs = mx2GramSchmidt [[1.0, 1.0], [1.0, 0.0]]
+puts(fmtM gs)
+puts(mx2Dot (head gs) (last gs) < 1e-9)
+puts(mx2IsIdentity (mx2Identity 3))
+puts(mx2IsIdentity a2)
+lu3 = mx2LU [[2.0, 1.0, 0.0], [4.0, 3.0, 1.0], [8.0, 7.0, 1.0]]
+puts(fmtM lu3[0])
+puts(fmtM lu3[1])
+puts(fmtM (mx2Mul lu3[0] lu3[1]))
+chol3 = mx2Cholesky [[4.0, 2.0, 0.0], [2.0, 5.0, 2.0], [0.0, 2.0, 6.0]]
+puts(fmtM chol3)
+puts(fmtM (mx2Mul chol3 (mx2Transpose chol3)))
+epd = mx2EigenPower [[3.0, 0.0], [0.0, 2.0]]
+puts(fm epd[0])
+puts(fmtM [epd[1]])
+r34 = [[1.0, 2.0, 0.0, 1.0], [0.0, 1.0, 3.0, 2.0], [2.0, 4.0, 3.0, 3.0]]
+puts(fmtM (mx2RREF r34))
+puts(mx2Rank r34)
+
+# ---- more rational identities and decimal expansions ----
+puts(ratEq (ratSub (ratMake 3 4) (ratMake 3 4)) (ratFromInt 0))
+puts(ratEq (ratAdd (ratMake 3 4) (ratNeg (ratMake 3 4))) (ratFromInt 0))
+puts(ratEq (ratMul (ratMake 3 4) (ratReciprocal (ratMake 3 4))) (ratFromInt 1))
+puts(ratFloor (ratFromInt 3))
+puts(ratCeil (ratFromInt 3))
+puts(fm (ratToFloat (ratMake(0 - 1) 8)))
+puts(ratCmp (ratMake(0 - 1) 2) (ratMake 1 2))
+puts(ratToDecimal (ratMake 1 3) 10)
+puts(ratToDecimal (ratMake 1 2) 4)
+puts(ratToDecimal (ratMake 22 7) 8)
+puts(ratToDecimal (ratMake(0 - 1) 3) 5)
+puts(ratIsTerminating (ratMake 1 2))
+puts(ratIsTerminating (ratMake 1 3))
+puts(ratIsTerminating (ratMake 3 4))
+puts(ratIsTerminating (ratMake 1 6))
+
+# ---- more complex identities ----
+puts(cxToStr (cxPolyEval (cxPolyDeriv [[1.0, 0.0], [0.0 - 2.0, 0.0], [3.0, 0.0]]) [1.0, 0.0]))
+puts(fm (cxAbs (cxSub (cxExp (cxAdd [0.3, 0.0 - 0.7] [0.0 - 1.2, 0.4])) (cxMul (cxExp [0.3, 0.0 - 0.7]) (cxExp [0.0 - 1.2, 0.4])))))
+puts(cxDist (cxLog (cxExp [0.7, 0.9])) [0.7, 0.9] < 1e-9)
+puts(cxToStr (cxSqrt [0.0 - 4.0, 0.0]))
+puts(cxToStr (cxPowInt [2.0, 0.0] (0 - 2)))
+puts(abs(cxCosReal 1.0 - cxCosReal(1.0 + 6.283185307179586)) < 1e-12)
+puts(fm (cxSinReal(0.0 - 0.7) + cxSinReal 0.7))
+
+# ---- more calculus cross-checks ----
+puts(fm (calIntegral2D (\x y -> x + y) 0.0 1.0 0.0 1.0 10 10))
+puts(fm (calIntegral2D (\x y -> x * y) 0.0 1.0 0.0 2.0 10 10))
+puts(fm (calSimpsonRich sq 0.0 1.0 50))
+puts(fm (calSimpson (\x -> cxSinReal x) 0.0 6.283185307179586 200))
+puts(fm (calDerivative (\x -> cxSinReal x) 0.0))
+puts(fm (calBisection (\x -> cxSinReal x) 3.0 4.0 40))
+puts(fm (calNewton (\x -> x * x * x - 2.0) (\x -> 3.0 * x * x) 1.5 25))
+
+# ---- more matrix checks ----
+puts(mx2IsInvertible a2)
+puts(mx2IsInvertible [[1.0, 2.0], [2.0, 4.0]])
+puts(fm (mx2Trace (mx2Identity 3)))
+puts(mx2MatEq (mx2Transpose (mx2Transpose a2)) a2)
+puts(fm (mx2Det [[2.0, 3.0], [0.0, 5.0]]))
+lud = mx2LU [[3.0, 0.0], [0.0, 2.0]]
+puts(fmtM lud[0])
+puts(fmtM lud[1])
+puts(fmtM (mx2Cholesky (mx2Identity 2)))
+ep5 = mx2EigenPower [[1.0, 0.0], [0.0, 5.0]]
+puts(fm ep5[0])
+puts(fmtM [ep5[1]])
+puts(fmtM (mx2Kron [[1.0]] [[1.0, 2.0], [3.0, 4.0]]))
+puts(fmtM (mx2RREF (mx2Identity 2)))
+b3 = [6.0, 1.0, 3.0]
+s3 = mx2Solve a3 b3
+puts(abs (mx2Dot a3[0] s3 - 6.0) < 1e-9)
+puts(abs (mx2Dot a3[2] s3 - 3.0) < 1e-9)
+puts("done")

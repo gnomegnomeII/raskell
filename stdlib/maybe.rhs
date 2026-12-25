@@ -1,0 +1,113 @@
+module Maybe
+
+# Option and Result as plain data: no new syntax, just dicts and
+# conventions. An Option is nil (None) or {"some": v} (Some).
+# A Result is {"ok": true, "value": v} or {"ok": false, "error": e}.
+
+# ---- Option constructors ----
+
+optSome v = {"some" => v}
+
+optNone = nil
+
+optFrom v = if v == nil then optNone else optSome v
+
+optIsSome o = o != nil
+
+optIsNone o = o == nil
+
+# ---- Option combinators ----
+
+optGet o d = if o == nil then d else o.some
+
+optMap o f = if o == nil then optNone else optSome (f o.some)
+
+optFlatMap o f = if o == nil then optNone else f o.some
+
+optFilter o pred = if o == nil || not (pred o.some) then optNone else o
+
+optOrElse o other = if o == nil then other else o
+
+optToList o = if o == nil then [] else [o.some]
+
+optFromList xs = if length xs == 0 then optNone else optSome (head xs)
+
+optZip a b = if a == nil || b == nil then optNone else optSome [a.some, b.some]
+
+optAll os =
+  if any { |o| o == nil } os
+    then optNone
+    else optSome [o.some | o <- os]
+
+optAccumulate os = optAll os
+
+# ---- Option over collections ----
+
+optFind pred xs =
+  let hit = [x | x <- xs, pred x]
+  in if length hit == 0 then optNone else optSome (head hit)
+
+optFindIndex pred xs =
+  let idx = [i | [i, x] <- enumerate xs, pred x]
+  in if length idx == 0 then optNone else optSome (idx[0])
+
+optSortBy f xs = optSome (sort_by f xs)
+
+# ---- Result constructors ----
+
+resOk v = {"ok" => true, "value" => v}
+
+resErr e = {"ok" => false, "error" => e}
+
+resIsOk r = r.ok
+
+resIsErr r = not r.ok
+
+# ---- Result combinators ----
+
+resMap r f = if r.ok then resOk (f r.value) else r
+
+resFlatMap r f = if r.ok then f r.value else r
+
+resMapError r f = if r.ok then r else resErr (f r.error)
+
+resGetOrElse r d = if r.ok then r.value else d
+
+resToList r = if r.ok then [r.value] else []
+
+resFromOption o = if o == nil then resErr "none" else resOk o.some
+
+resToOption r = if r.ok then optSome r.value else optNone
+
+# ---- Result over collections ----
+
+resAll rs =
+  let bad = [r | r <- rs, not r.ok]
+  in if length bad > 0 then resErr (bad[0].error) else resOk [r.value | r <- rs]
+
+resPartition rs =
+  let oks = [r | r <- rs, r.ok]
+      errs = [r | r <- rs, not r.ok]
+  in {"oks" => [r.value | r <- oks], "errs" => [r.error | r <- errs]}
+
+resFirstOk rs =
+  let hit = [r | r <- rs, r.ok]
+  in if length hit == 0 then resErr "no ok values" else resOk (head hit).value
+
+# ---- Safe access helpers ----
+
+safeHead xs = if length xs == 0 then optNone else optSome (head xs)
+
+safeTail xs = if length xs == 0 then optNone else optSome (tail xs)
+
+safeIndex xs i = if i < 0 || i >= length xs then optNone else optSome xs[i]
+
+safeDivOr a b = if b == 0 then optNone else optSome (a / b)
+
+# ---- Chaining demo helper: pipe a value through a list of Options ----
+
+optChain v fs = optChainGo (optSome v) fs
+
+optChainGo acc [] = acc
+optChainGo acc [f, ...rest] =
+  if acc == nil then optNone else optChainGo (f acc.some) rest

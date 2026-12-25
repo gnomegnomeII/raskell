@@ -1,0 +1,226 @@
+module Complex2
+
+# ---------------------------------------------------------------------------
+# Complex arithmetic for Raskell.
+#
+# Representation: a complex number is a two-element list [re, im] of
+# doubles.  Everything is self-contained: cosine, sine, arctangent,
+# exponential and logarithm are written as own Taylor/atanh series with
+# cx-prefixed names, so the package depends on no other module and gives
+# the same doubles on every engine.
+#
+# Series budget: 20-24 terms after angle reduction / argument halving,
+# which keeps the absolute error around 1e-15 -- far below the 1e-4
+# precision of cxToStr.
+# ---------------------------------------------------------------------------
+
+# ---- constants (as constant functions; module values do not close) ----
+
+cxOne _ = [1.0, 0.0]
+
+cxZero _ = [0.0, 0.0]
+
+cxI _ = [0.0, 1.0]
+
+cxPi _ = 3.141592653589793
+
+# ---- basic operations ----
+
+cxAdd a b = [a[0] + b[0], a[1] + b[1]]
+
+cxSub a b = [a[0] - b[0], a[1] - b[1]]
+
+cxNeg a = [0.0 - a[0], 0.0 - a[1]]
+
+cxMul a b = [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+
+cxScale c a = [c * a[0], c * a[1]]
+
+# Squared modulus (avoids the sqrt when only comparing sizes).
+cxNorm2 a = a[0] * a[0] + a[1] * a[1]
+
+cxAbs a = sqrt (cxNorm2 a)
+
+cxConj a = [a[0], 0.0 - a[1]]
+
+# Division by b; b must be non-zero (the result is not guarded).
+cxDiv a b = let d = cxNorm2 b in [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d]
+
+# Multiplicative inverse.
+cxInv a = cxDiv (cxOne 0) a
+
+# Scale by a real factor.
+cxScaleRe c a = [c * a[0], c * a[1]]
+
+# ---- predicates and conversions ----
+
+cxIsZero a = a[0] == 0.0 && a[1] == 0.0
+
+cxIsReal a = a[1] == 0.0
+
+cxFromInt n = [to_f n, 0.0]
+
+cxFromFloat re im = [re, im]
+
+# Polar form: modulus r and argument t.
+cxFromPolar r t = [r * cxCosReal t, r * cxSinReal t]
+
+cxToPolar a = [cxAbs a, cxArg a]
+
+# Fixed-precision text form, stable across engines.
+cxToStr a = sprintf("(%.4f, %.4f)", a[0], a[1])
+
+# ---- real-angle reduction and real trig series (own copies) ----
+
+# Reduce an angle to (-pi, pi] before series evaluation.
+cxNormAngle x = let twoPi = 6.283185307179586; y = x - twoPi * to_f (floor (x / twoPi)) in if y > 3.141592653589793 then y - twoPi else if y < 0.0 - 3.141592653589793 then y + twoPi else y
+
+# cos(x) = sum (-1)^n x^(2n) / (2n)!, 20 terms after reduction.
+cxCosTerms a n term = if n >= 20 then 0.0 else term + cxCosTerms a (n + 1) (0.0 - term * a * a / to_f ((2 * n + 1) * (2 * n + 2)))
+
+# sin(x) = sum (-1)^n x^(2n+1) / (2n+1)!, 20 terms after reduction.
+cxSinTerms a n term = if n >= 20 then 0.0 else term + cxSinTerms a (n + 1) (0.0 - term * a * a / to_f ((2 * n + 2) * (2 * n + 3)))
+
+cxCosReal x = cxCosTerms (cxNormAngle x) 0 1.0
+
+cxSinReal x = cxSinTerms (cxNormAngle x) 0 (cxNormAngle x)
+
+# ---- arctangent (own, with correct 1/(2n+1) denominators) ----
+
+# Plain series for |z| <= 0.4143 (tan(pi/8)); 24 terms give ~1e-19.
+cxAtanTerms z n term sign = if n >= 24 then 0.0 else term * sign / to_f (2 * n + 1) + cxAtanTerms z (n + 1) (term * z * z) (0.0 - sign)
+
+cxAtanCore z = cxAtanTerms z 0 z 1
+
+# Half-angle reduction: atan(z) = 2 * atan(z / (1 + sqrt(1 + z^2))),
+# applied until the argument drops below tan(pi/8), accumulating 2^k.
+cxAtanHalf z f = if z <= 0.4142135623730951 then f * cxAtanCore z else cxAtanHalf (z / (1.0 + sqrt(1.0 + z * z))) (f * 2.0)
+
+# atan for any finite z; beyond 1e150 the result is pi/2 to double
+# precision, and the sqrt(z*z) would overflow, so short-circuit there.
+cxAtan z = if z > 1.0e150 then 1.5707963267948966 else if z < 0.0 - 1.0e150 then 0.0 - 1.5707963267948966 else if z > 1.0 then 1.5707963267948966 - cxAtanHalf (1.0 / z) 1.0 else if z < 0.0 - 1.0 then 0.0 - 1.5707963267948966 + cxAtanHalf (0.0 - 1.0 / z) 1.0 else cxAtanHalf z 1.0
+
+# Four-quadrant arctangent of y/x over (-pi, pi].
+cxAtan2 y x = if x > 0.0 then cxAtan(y / x) else if x < 0.0 then (if y >= 0.0 then cxAtan(y / x) + 3.141592653589793 else cxAtan(y / x) - 3.141592653589793) else if y > 0.0 then 1.5707963267948966 else if y < 0.0 then 0.0 - 1.5707963267948966 else 0.0
+
+# ---- complex cosine / sine (own complex Taylor series) ----
+
+# cos(z) = sum (-1)^n z^(2n) / (2n)!; t_{n+1} = t_n * (-z^2) / ((2n+1)(2n+2)).
+cxCosTermsC z z2 n term = if n >= 24 then [0.0, 0.0] else cxAdd term (cxCosTermsC z z2 (n + 1) (cxScale (0.0 - 1.0 / to_f ((2 * n + 1) * (2 * n + 2))) (cxMul term z2)))
+
+# sin(z) = sum (-1)^n z^(2n+1) / (2n+1)!; t_{n+1} = t_n * (-z^2) / ((2n+2)(2n+3)).
+cxSinTermsC z z2 n term = if n >= 24 then [0.0, 0.0] else cxAdd term (cxSinTermsC z z2 (n + 1) (cxScale (0.0 - 1.0 / to_f ((2 * n + 2) * (2 * n + 3))) (cxMul term z2)))
+
+# Complex cosine and sine (valid for any z; accurate for |z| up to ~5).
+cxCos z = cxCosTermsC z (cxMul z z) 0 (cxOne 0)
+
+cxSin z = cxSinTermsC z (cxMul z z) 0 z
+
+# ---- real exponential and logarithm ----
+
+# e^x by argument halving: e^x = (e^(x/2^k))^(2^k) with |x/2^k| <= 0.25,
+# then the plain series (no cancellation for any sign of x).
+cxExpDepth x k = if x <= 0.25 then k else cxExpDepth (x / 2.0) (k + 1)
+
+cxExpSeriesTerms x n term = if n >= 20 then 0.0 else term + cxExpSeriesTerms x (n + 1) (term * x / to_f (n + 1))
+
+cxExpSeries x = cxExpSeriesTerms x 0 1.0
+
+cxExpRec x k = if k == 0 then cxExpSeries x else let h = cxExpRec (x / 2.0) (k - 1) in h * h
+
+# e^x for any x (halving depth stays under ~50 for |x| < 2^45).
+cxExpReal x = cxExpRec x (cxExpDepth x 0)
+
+# ln(x) for x > 0: range-reduce to m in [1, 2) and use the atanh series
+# ln(m) = 2 * sum t^(2n+1) / (2n+1) with t = (m-1)/(m+1) <= 1/3.
+# Documented limit: |ln arg| range reduction stays under ~1000 steps,
+# so keep x within 2^900 or so.
+cxLnRed x k m = if x >= 2.0 then cxLnRed (x / 2.0) (k + 1) (m / 2.0) else if x < 1.0 then cxLnRed (x * 2.0) (k - 1) (m * 2.0) else [k, m]
+
+cxLnTerms t p n acc = if n >= 30 then acc else cxLnTerms t (p * t * t) (n + 1) (acc + p / to_f (2 * n + 1))
+
+cxLnReal x = if x <= 0.0 then raise("cxLnReal: non-positive") else let kd = cxLnRed x 0 x; k = kd[0]; m = kd[1]; t = (m - 1.0) / (m + 1.0) in to_f k * 0.6931471805599453 + 2.0 * cxLnTerms t t 0 0.0
+
+# ---- complex exponential / logarithm / powers ----
+
+# e^z = e^re * (cos im + i sin im).
+cxExp a = let m = cxExpReal a[0] in [m * cxCosReal a[1], m * cxSinReal a[1]]
+
+# Principal complex logarithm; raises on zero.
+cxLog a = if a[0] == 0.0 && a[1] == 0.0 then raise("cxLog: zero") else [cxLnReal (cxAbs a), cxArg a]
+
+# e^(i t) on the unit circle.
+cxExpI t = [cxCosReal t, cxSinReal t]
+
+# General power z^w = exp(w * log z) (principal branch); z must be non-zero.
+cxPow z w = cxExp (cxMul w (cxLog z))
+
+# Exact integer power by squaring (negative exponents invert).
+cxPowIntGo z e acc = if e == 0 then acc else if e % 2 == 0 then cxPowIntGo (cxMul z z) (e / 2) acc else cxPowIntGo (cxMul z z) ((e - 1) / 2) (cxMul acc z)
+
+cxPowInt z e = if e < 0 then cxInv (cxPowIntGo z (0 - e) (cxOne 0)) else cxPowIntGo z e (cxOne 0)
+
+# ---- argument and square root ----
+
+# Argument (phase) of a complex number in (-pi, pi].
+cxArg a = cxAtan2 a[1] a[0]
+
+# Principal square root via the polar form: sqrt(r e^(it)) = sqrt(r) e^(it/2).
+cxSqrt a = let p = cxToPolar a in cxFromPolar (sqrt p[0]) (p[1] / 2.0)
+
+# ---- hyperbolic helpers built from cxExp ----
+
+cxSinh z = cxScale 0.5 (cxSub (cxExp z) (cxExp (cxNeg z)))
+
+cxCosh z = cxScale 0.5 (cxAdd (cxExp z) (cxExp (cxNeg z)))
+
+# ---- accessors and derived functions ----
+
+cxRe a = a[0]
+
+cxIm a = a[1]
+
+# tan and tanh as sin/cos ratios.
+cxTan z = cxDiv (cxSin z) (cxCos z)
+
+cxTanh z = cxDiv (cxSinh z) (cxCosh z)
+
+# Real n-th root of a positive x, via exp(ln(x)/n).
+cxRootReal x n = cxExpReal (cxLnReal x / to_f n)
+
+# Principal n-th root via the polar form (z must be non-zero).
+cxRoot z n = let p = cxToPolar z in cxFromPolar (cxRootReal p[0] n) (p[1] / to_f n)
+
+# Base-10 logarithm.
+cxLog10 a = cxScale (1.0 / 2.302585092994046) (cxLog a)
+
+# Unit-magnitude version of a (raises conceptually on zero: 1/0).
+cxNormalize a = cxScale (1.0 / cxAbs a) a
+
+# Distance and linear interpolation.
+cxDist a b = cxAbs (cxSub a b)
+
+cxLerp a b t = cxAdd (cxScale (1.0 - t) a) (cxScale t b)
+
+# Real inner product and 2D cross (z-component of the 3D cross).
+cxDotReal a b = a[0] * b[0] + a[1] * b[1]
+
+cxCrossReal a b = a[0] * b[1] - a[1] * b[0]
+
+# ---- roots of unity and the discrete Fourier transform ----
+
+# The n n-th roots of unity e^(2 pi i k / n), k = 0..n-1.
+cxRootsOfUnity n = [cxExpI (2.0 * 3.141592653589793 * to_f k / to_f n) | k <- 0..n - 1]
+
+# Forward DFT of a list of complex samples (O(n^2), plain sum).
+cxDft xs = let n = length xs in [foldl(\acc j -> cxAdd acc (cxMul (xs[j]) (cxExpI (0.0 - 2.0 * 3.141592653589793 * to_f (j * k) / to_f n)))) [0.0, 0.0] [0..n - 1] | k <- 0..n - 1]
+
+# Inverse DFT (1/n times the conjugate-sign sum); cxIdft (cxDft xs) == xs.
+cxIdft xs = let n = length xs; sc = 1.0 / to_f n in [cxScale sc (foldl(\acc j -> cxAdd acc (cxMul (xs[j]) (cxExpI (2.0 * 3.141592653589793 * to_f (j * k) / to_f n)))) [0.0, 0.0] [0..n - 1]) | k <- 0..n - 1]
+
+# Horner evaluation of a polynomial with complex coefficients given
+# highest-degree first: [a2, a1, a0] evaluates a2*x^2 + a1*x + a0.
+cxPolyEval cs x = foldl(\acc c -> cxAdd (cxMul acc x) c, [0.0, 0.0], cs)
+
+# Derivative of a polynomial (coefficients highest-degree first).
+cxPolyDeriv cs = [cxScale (to_f (length cs - 1 - i)) cs[i] | i <- 0..length cs - 2]

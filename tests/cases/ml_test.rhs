@@ -1,0 +1,92 @@
+import ../../stdlib/ml
+
+# Fixed datasets so every golden line is deterministic.
+
+# Two well-separated 2-D clusters plus their labels.
+kmPts = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [10.0, 10.0], [11.0, 10.0], [10.0, 11.0]]
+kmLabs = ["lo", "lo", "lo", "hi", "hi", "hi"]
+
+# k-means run: two clusters, ten Lloyd iterations, seeded centers.
+kmModel = kmFit kmPts 2 10 42
+
+# Decision-tree training set: label depends on features 0 and 1.
+dtRows = [[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1], [1, 0, 0], [1, 0, 1], [1, 1, 0], [1, 1, 1]]
+dtLabs = ["a", "a", "b", "b", "c", "c", "a", "a"]
+dtTree = dtBuild dtRows dtLabs [0, 1, 2] 3
+
+# Naive Bayes training corpus (word lists) with two classes.
+nbDocs = [["sun", "beach"], ["sun", "sand"], ["sun", "cloud"], ["sun", "rain"], ["rain", "cloud"], ["rain", "gloom"]]
+nbLabs = ["good", "good", "good", "good", "bad", "bad"]
+nbModel = nbTrain nbDocs nbLabs
+
+# Exact line y = 2x + 1 sampled on 0..4.
+lrXs = [0, 1, 2, 3, 4]
+lrYs = [1, 3, 5, 7, 9]
+lrModel = lrFit lrXs lrYs 0.01 3000
+
+# Linearly separable logistic data (class 0 low, class 1 high).
+lgXs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [10.0, 10.0], [10.0, 11.0], [11.0, 10.0]]
+lgYs = [0, 0, 0, 1, 1, 1]
+lgModel = lgFit lgXs lgYs 0.5 300
+
+# Predictions vs actuals for the confusion matrix.
+cmPreds = ["a", "b", "a", "a", "b", "b", "a", "b"]
+cmActs = ["a", "b", "a", "b", "b", "a", "a", "b"]
+cmTable = cmBuild cmPreds cmActs ["a", "b"]
+
+# Ten items split 60/40 with a fixed seed.
+splitModel = mlSplit [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] 0.6 7
+
+main =
+  puts "== k-means =="
+  puts (sprintf "%.4f %.4f" kmModel["centers"][0][0] kmModel["centers"][0][1])
+  puts (sprintf "%.4f %.4f" kmModel["centers"][1][0] kmModel["centers"][1][1])
+  puts kmModel["assign"]
+  puts kmModel["iters"]
+  puts (sprintf "%.4f" (kmDist [0.0, 0.0] [3.0, 4.0]))
+  puts (kmAssign [9.5, 10.5] kmModel["centers"])
+  puts "== k-NN =="
+  puts (knnClassify kmPts kmLabs [9.0, 10.0] 3)
+  puts (knnClassify kmPts kmLabs [0.5, 0.5] 3)
+  puts (knnClassify kmPts kmLabs [9.0, 10.0] 1)
+  puts (knnClassify kmPts kmLabs [5.0, 5.0] 5)
+  puts "== decision tree =="
+  puts (sprintf "%.6f" (dtEntropy [3, 1]))
+  puts (sprintf "%.6f" (dtEntropy [1, 1]))
+  puts (sprintf "%.6f" (dtEntropy [2, 2, 2, 2]))
+  puts (sprintf "%.6f" (dtInfoGain dtRows dtLabs 0))
+  puts (sprintf "%.6f" (dtInfoGain dtRows dtLabs 2))
+  puts dtTree
+  puts (dtClassify dtTree [0, 0, 0])
+  puts (dtClassify dtTree [0, 1, 1])
+  puts (dtClassify dtTree [1, 0, 1])
+  puts (dtClassify dtTree [1, 1, 0])
+  puts (dtClassify dtTree [1, 0, 9])
+  puts (dtClassify dtTree [0, 0, 7])
+  puts "== naive bayes =="
+  puts (nbClassify nbModel ["sun", "sun", "rain"])
+  puts (nbClassify nbModel ["rain", "cloud"])
+  puts (nbClassify nbModel ["beach", "sand"])
+  puts (nbClassify nbModel ["gloom"])
+  puts (sprintf "%.6f" (nbScore nbModel "good" ["sun", "rain"]))
+  puts "== linear regression =="
+  puts (sprintf "%.4f %.4f" lrModel["slope"] lrModel["intercept"])
+  puts (sprintf "%.6f" (lrMse lrModel lrXs lrYs))
+  puts (sprintf "%.4f" (lrPredict lrModel 5))
+  puts (sprintf "%.4f" (lrPredict lrModel 10))
+  puts "== logistic regression =="
+  puts [lgPredict lgModel x | x <- lgXs]
+  puts (sprintf "%.6f" (lgPredictProb lgModel [10.0, 10.0]))
+  puts (sprintf "%.6f" (lgPredictProb lgModel [0.0, 0.0]))
+  puts (sprintf "%.4f" (lgPredictProb lgModel [5.0, 5.0]))
+  puts "== confusion =="
+  puts (sprintf "%.4f" (cmAccuracy cmPreds cmActs))
+  puts cmTable["a"]
+  puts cmTable["b"]
+  puts (cmPrecisionRecall cmTable "a")
+  puts (cmPrecisionRecall cmTable "b")
+  puts "== split =="
+  puts splitModel["train"]
+  puts splitModel["test"]
+  puts (length splitModel["train"])
+  puts (length splitModel["test"])

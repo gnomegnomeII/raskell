@@ -16,7 +16,7 @@ import qualified Data.Map as Map
 import System.CPUTime (getCPUTime)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
-import System.Directory (doesFileExist)
+import System.Directory (doesFileExist, listDirectory, removeFile, getFileSize)
 import System.Process (rawSystem, readProcessWithExitCode)
 import Uring.Uring (ioUringAvailable)
 import HTTP.HTTP (HTTPResponse (..), httpGet, httpPost, httpRequest)
@@ -293,8 +293,8 @@ sprintfRun fmt vals = go fmt vals
                    'i' -> show (toInt v)
                    'u' -> show (toInt v)
                    's' -> displayVal v
-                   'f' -> showFFloat (Just prec) (toDouble v) ""
-                   'F' -> showFFloat (Just prec) (toDouble v) ""
+                   'f' -> formatFixed prec (toDouble v)
+                   'F' -> formatFixed prec (toDouble v)
                    'e' -> showEFloat (Just prec) (toDouble v) ""
                    'E' -> map toUpper (showEFloat (Just prec) (toDouble v) "")
                    'g' -> showGDouble (toDouble v)
@@ -305,6 +305,16 @@ sprintfRun fmt vals = go fmt vals
                    'c' -> [chr (fromIntegral (toInt v))]
                    other -> ['%', other]
       in padTo left zero w body
+    formatFixed p x =
+      let pow10 = 10.0 ^^ (fromIntegral p)
+          scaled = x * pow10
+          r = round scaled
+          sign = if r < 0 || (r == 0 && (x < 0 || (x == 0 && 1 / x < 0))) then "-" else ""
+          ar = abs r
+          ip = ar `div` (10 ^ p)
+          fp = ar `mod` (10 ^ p)
+          fpStr = replicate (p - length (show fp)) '0' ++ show fp
+      in sign ++ show ip ++ (if p > 0 then "." ++ fpStr else "")
     padTo left zero w body
       | length body >= w = body
       | left = body ++ replicate (w - length body) ' '
@@ -525,7 +535,12 @@ data VMState = VMState
   , vmOut :: IORef [String]
   , vmOutSize :: IORef Int
   , vmRand :: IORef Int64
+  , vmDebug :: IORef (Maybe DebugHook)
   }
+
+-- Real debugger hook: invoked at every function entry with the callee
+-- name and evaluated arguments. The hook decides whether to pause.
+type DebugHook = String -> [Value] -> IO ()
 
 builtinNames :: [String]
 builtinNames =
@@ -555,6 +570,8 @@ builtinNames =
   , "ffi_lib", "ffi_sym", "ffi_call", "ffi_close"
   , "mem_stats", "set_alloc_hook"
   , "&", "^", ">>", "bnot", "items", "slice", "sprintf", "int_of_base", "to_s_base"
+  , "read_bytes", "write_bytes", "file_size", "file_delete", "dir_list", "io_read_byte", "io_write_byte"
+  , "ord", "chr"
   ]
 
 builtinIdOf :: String -> Maybe Int
@@ -579,7 +596,8 @@ newVMState globals n codes = do
   sizeRef <- newIORef 0
   seed <- getCPUTime
   randRef <- newIORef (fromIntegral (seed `div` 1000003) + 88172645463325252)
-  return (VMState globals n codes outRef sizeRef randRef)
+  dbgRef <- newIORef Nothing
+  return (VMState globals n codes outRef sizeRef randRef dbgRef)
 
 flushOut :: VMState -> IO ()
 flushOut st = do
@@ -617,7 +635,22 @@ nextRand st = do
   return s'
 
 callValue :: VMState -> Value -> [Value] -> IO Value
-callValue st callee args =
+callValue st callee args = do
+  mdbg <- readIORef (vmDebug st)
+  case mdbg of
+    Just hook -> hook (calleeNameOf st callee) args
+    Nothing -> return ()
+  callValueGo st callee args
+
+calleeNameOf :: VMState -> Value -> String
+calleeNameOf st callee = case callee of
+  VFunc idx _ | idx >= 0 && idx <= snd (bounds (vmCodes st)) -> codeName (vmCodes st ! idx)
+  VBuiltin bid -> builtinName bid
+  VPartial bid _ -> builtinName bid
+  _ -> "<closure>"
+
+callValueGo :: VMState -> Value -> [Value] -> IO Value
+callValueGo st callee args =
   case callee of
     VFunc idx caps -> do
       let code = vmCodes st ! idx
@@ -2113,6 +2146,63 @@ callBuiltin st bid args
     "to_s_base" -> case args of
              [VInt n, VInt base] -> toSBase n base
              _ -> throwVM "to_s_base expects (number, base)"
+             [VStr path] -> do
+               bs <- BS.readFile path
+               return (VList (map (VInt . fromIntegral) (BS.unpack bs)))
+             _ -> throwVM "read_bytes expects a path"
+    "write_bytes" -> case args of
+             [VStr path, VList bytes] -> do
+               let byteVals = map byteOf bytes
+                   byteOf v = case v of
+                                VInt n -> fromIntegral (n .&. 255) :: Word8
+                                _ -> 0
+               BS.writeFile path (BS.pack byteVals)
+               return (VInt (fromIntegral (length bytes)))
+             _ -> throwVM "write_bytes expects (path, bytes)"
+    "file_size" -> case args of
+             [VStr path] -> do
+               size <- getFileSize path
+               return (VInt (fromIntegral size))
+             _ -> throwVM "file_size expects a path"
+    "file_delete" -> case args of
+             [VStr path] -> do
+               removeFile path
+               return VNil
+             _ -> throwVM "file_delete expects a path"
+    "dir_list" -> case args of
+             [VStr path] -> do
+               names <- listDirectory path
+               return (VList (map VStr (sort names)))
+             _ -> throwVM "dir_list expects a directory path"
+    "io_read_byte" -> case args of
+             [h] -> do
+               ioSt <- getIo (fromIntegral (case h of VInt n -> n; _ -> 0))
+               fh <- readIORef (ioHandle ioSt)
+               b <- BS.hGet fh 1
+               case BS.uncons b of
+                 Just (w, _) -> return (VInt (fromIntegral w))
+                 Nothing -> return VNil
+             _ -> throwVM "io_read_byte expects a handle"
+    "io_write_byte" -> case args of
+             [h, VInt n] -> do
+               ioSt <- getIo (fromIntegral (case h of VInt n2 -> n2; _ -> 0))
+               fh <- readIORef (ioHandle ioSt)
+               BS.hPut fh (BS.pack [fromIntegral (n .&. 255)])
+               return (VInt 1)
+             _ -> throwVM "io_write_byte expects (handle, byte)"
+    "read_bytes" -> case args of
+             [VStr [c]] -> return (VInt (fromIntegral (ord c)))
+             [VStr (c : _)] -> return (VInt (fromIntegral (ord c)))
+             [VStr []] -> throwVM "ord expects a non-empty string"
+             _ -> throwVM "ord expects a string"
+    "ord" -> case args of
+             [VStr [c]] -> return (VInt (fromIntegral (ord c)))
+             [VStr (c : _)] -> return (VInt (fromIntegral (ord c)))
+             [VStr []] -> throwVM "ord expects a non-empty string"
+             _ -> throwVM "ord expects a string"
+    "chr" -> case args of
+             [VInt n] -> return (VStr [chr (fromIntegral (n .&. 0x10FFFF))])
+             _ -> throwVM "chr expects a codepoint"
     "+" -> case args of [a, b] -> opAdd a b; _ -> throwVM "wrong number of arguments for +"
     "-" -> builtinSub args
     "*" -> case args of [a, b] -> opMul a b; _ -> throwVM "wrong number of arguments for *"
@@ -2216,16 +2306,20 @@ toIntValue :: Value -> IO Value
 toIntValue (VInt n) = return (VInt n)
 toIntValue (VFloat d) = return (VInt (round d))
 toIntValue (VBool b) = return (VInt (if b then 1 else 0))
-toIntValue (VStr s) =
-  case reads s of
-    ((n, _) : _) -> return (VInt n)
-    [] ->
-      case reads (filter (\ c -> isDigit c || c == '-' || c == '+') s) of
-        ((n, _) : _) -> return (VInt n)
-        [] -> return (VInt 0)
-toIntValue (VSym s) = toIntValue (VStr s)
+toIntValue (VStr s) = return (VInt (parseIntPrefix s))
 toIntValue VNil = return (VInt 0)
-toIntValue v = throwVM ("cannot convert " ++ typeName v ++ " to Int")
+toIntValue v = throwVM ("cannot convert to Int: " ++ typeName v)
+
+parseIntPrefix :: String -> Int64
+parseIntPrefix s0 =
+  let (signCh, rest0) = case s0 of
+        ('-' : r) -> (-1, r)
+        ('+' : r) -> (1, r)
+        _ -> (1, s0)
+      ds = takeWhile isDigit rest0
+  in if null ds
+       then 0
+       else signCh * foldl (\ acc c -> acc * 10 + fromIntegral (ord c - ord '0')) 0 ds
 
 toFloatValue :: Value -> IO Value
 toFloatValue (VInt n) = return (VFloat (fromIntegral n))
@@ -2508,6 +2602,42 @@ parentClassOf cls =
                  Just v -> Just v
                  Nothing -> Nothing
 
+
+hoSortBy :: VMState -> [Value] -> Value -> IO Value
+hoSortBy st args recv = callBuiltin st (builtinIdOf' "sort_by") (args ++ [recv])
+
+hoGroupBy :: VMState -> [Value] -> Value -> IO Value
+hoGroupBy st args recv = callBuiltin st (builtinIdOf' "group_by") (args ++ [recv])
+
+hoFlatMap :: VMState -> [Value] -> Value -> IO Value
+hoFlatMap st args recv = callBuiltin st (builtinIdOf' "flat_map") (args ++ [recv])
+
+hoPartition :: VMState -> [Value] -> Value -> IO Value
+hoPartition st args recv = callBuiltin st (builtinIdOf' "partition") (args ++ [recv])
+
+hoChunk :: VMState -> [Value] -> Value -> IO Value
+hoChunk st args recv = callBuiltin st (builtinIdOf' "chunk") (args ++ [recv])
+
+hoWindow :: VMState -> [Value] -> Value -> IO Value
+hoWindow st args recv = callBuiltin st (builtinIdOf' "window") (args ++ [recv])
+
+hoZipWith :: VMState -> [Value] -> Value -> IO Value
+hoZipWith st args recv = callBuiltin st (builtinIdOf' "zip_with") (args ++ [recv])
+
+hoExtremeBy :: VMState -> Value -> [Value] -> Ordering -> IO Value
+hoExtremeBy st recv args want = case args of
+  [f] -> callBuiltin st (builtinIdOf' (if want == LT then "min_by" else "max_by")) [f, recv]
+  _ -> throwVM "min_by/max_by expects a function"
+
+padMethod :: VMState -> Value -> [Value] -> Bool -> IO Value
+padMethod st recv args left = case args of
+  [VInt n] -> do
+    let s = displayVal recv
+        padn = fromIntegral n - length s
+        padStr = replicate (max 0 padn) ' '
+    return (VStr (if left then padStr ++ s else s ++ padStr))
+  _ -> throwVM "pad_left/pad_right expects a width"
+
 plainMethod :: VMState -> Value -> String -> [Value] -> IO Value
 plainMethod st recv name args =
   case name of
@@ -2564,6 +2694,21 @@ plainMethod st recv name args =
     "sort" -> case recv of VList xs -> return (VList (sortBy valueOrd xs)); _ -> throwVM "sort expects a list receiver"
     "sum" -> case recv of VList xs -> foldNums xs; _ -> throwVM "sum expects a list receiver"
     "min" -> case recv of VList xs -> if null xs then throwVM "min of empty list" else return (foldl1 (\ a b -> if valueOrd a b == GT then b else a) xs); _ -> throwVM "min expects a list receiver"
+    "uniq" -> callBuiltin st (builtinIdOf' "uniq") [recv]
+    "sort_by" -> hoSortBy st args recv
+    "group_by" -> hoGroupBy st args recv
+    "flat_map" -> hoFlatMap st args recv
+    "partition" -> hoPartition st args recv
+    "chunk" -> hoChunk st args recv
+    "window" -> hoWindow st args recv
+    "zip_with" -> hoZipWith st args recv
+    "min_by" -> hoExtremeBy st recv args LT
+    "max_by" -> hoExtremeBy st recv args GT
+    "count" -> case args of
+                 [v] -> callBuiltin st (builtinIdOf' "count") [recv, v]
+                 _ -> throwVM "count expects a value"
+    "pad_left" -> padMethod st recv args True
+    "pad_right" -> padMethod st recv args False
     "max" -> case recv of VList xs -> if null xs then throwVM "max of empty list" else return (foldl1 (\ a b -> if valueOrd a b == LT then b else a) xs); _ -> throwVM "max expects a list receiver"
     "zip" -> case args of [VList other] -> builtinZip [recv, VList other]; _ -> throwVM "zip expects a list argument"
     "flatten" -> case recv of VList xs -> return (VList (concatMap flattenOne xs)); _ -> throwVM "flatten expects a list receiver"
@@ -2574,7 +2719,11 @@ plainMethod st recv name args =
     "entries" -> callMethod st recv "to_a" args
     "keys" -> case recv of VDict xs -> return (VList (map fst xs)); _ -> throwVM "keys expects a dict receiver"
     "values" -> case recv of VDict xs -> return (VList (map snd xs)); _ -> throwVM "values expects a dict receiver"
-    "has_key?" -> case recv of VDict xs -> case args of [k] -> return (VBool (keyExists k xs)); _ -> throwVM "has_key? expects a key"; _ -> throwVM "has_key? expects a dict receiver"
+    "has_key?" -> case recv of
+               VDict xs -> case args of
+                             [k] -> return (VBool (keyExists k xs))
+                             _ -> throwVM "has_key? expects a key"
+               _ -> throwVM "has_key? expects a dict receiver"
     "key?" -> callMethod st recv "has_key?" args
     "get" -> case recv of
                VDict xs -> case args of

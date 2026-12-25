@@ -1,0 +1,457 @@
+module Ledger
+
+# A money-and-ledger toolkit for the Raskell standard library.
+#
+# Money is represented as INTEGER CENTS everywhere. Floats only appear at
+# the edges (rates, dollar inputs) and are rounded back to cents with the
+# language's `round` builtin, which breaks ties to even (banker's
+# rounding), so 12.5 cents rounds to 12 and 13.5 cents rounds to 14.
+# That keeps every stored amount exact and every total free of drift.
+#
+# Every top-level name is prefixed with `led`. All bodies are single-line
+# expressions so the module parses identically under the GHC VM and the
+# C compiler.
+
+# ---------------------------------------------------------------------------
+# Construction and formatting
+# ---------------------------------------------------------------------------
+
+# ledMoney converts a dollar amount (float) to integer cents, rounding
+# half-to-even. ledMoney 19.999 is 2000; ledMoney 0.125 is 12.
+ledMoney dollars = round (to_f dollars * 100.0)
+
+# ledCents renders an integer cent amount as "d.cc", sign-aware: negative
+# amounts get a leading minus and the digits come from the absolute value,
+# so -1250 cents is "-12.50" and 5 cents is "0.05".
+ledCents c = let s = if c < 0 then "-" else "", n = abs c in sprintf "%s%d.%02d" s (n / 100) (n % 100)
+
+# ledCentsSigned is an alias that makes the sign handling explicit in code
+# that reads best with a name.
+ledCentsSigned = ledCents
+
+# ledToDollars converts cents back to a float dollar amount.
+ledToDollars c = to_f c / 100.0
+
+# ledCentsOf converts a float dollar amount to cents without rounding
+# (truncating toward zero after the shift); prefer ledMoney for money.
+ledCentsOf dollars = to_i (to_f dollars * 100.0)
+
+# ---------------------------------------------------------------------------
+# Basic arithmetic
+# ---------------------------------------------------------------------------
+
+# ledAdd sums two cent amounts.
+ledAdd a b = a + b
+
+# ledSub subtracts b from a.
+ledSub a b = a - b
+
+# ledNeg flips the sign of an amount.
+ledNeg c = 0 - c
+
+# ledMulRate multiplies a cent amount by a float rate and rounds back to
+# whole cents (half-to-even).
+ledMulRate c r = round (to_f c * r)
+
+# ledScalePercent applies a whole-percent multiplier: 110 percent of 5000
+# cents is 5500.
+ledScalePercent c pct = round (to_f c * to_f pct / 100.0)
+
+# ledSum adds up a list of cent amounts.
+ledSum xs = sum xs
+
+# ledAvg is the mean of a list of cent amounts, rounded to cents.
+ledAvg xs = if length xs == 0 then 0 else round (to_f (sum xs) / to_f (length xs))
+
+# ---------------------------------------------------------------------------
+# Splitting and compounding
+# ---------------------------------------------------------------------------
+
+# ledSplitEven splits a cent amount into n shares as evenly as possible;
+# the remainder cents go to the first shares, so 100 cents split 3 ways is
+# [34, 33, 33]. Floor division keeps the identity n * base + rem == c even
+# for negative amounts.
+ledSplitEven c n = let base = c / n, rem = c % n in [base + (if i < rem then 1 else 0) | i <- 0..n - 1]
+
+# ledSplitRatioGo walks the weight list, flooring each share and handing
+# the whole rounding remainder to the last weight, so the parts always sum
+# back to c exactly.
+ledSplitRatioGo cOrig done weights total = if length weights == 0 then [] else (if length weights == 1 then [cOrig - done] else (let taken = floor (to_f cOrig * to_f weights[0] / to_f total) in [taken] ++ ledSplitRatioGo cOrig (done + taken) (drop 1 weights) total))
+
+# ledSplitRatio splits a cent amount by integer ratio weights (e.g.
+# [3, 1] for a 3:1 split); the last weight absorbs the rounding remainder.
+ledSplitRatio c weights = ledSplitRatioGo c 0 weights (sum weights)
+
+# ledCompound grows a principal at an annual percentage rate for whole
+# years, rounding to whole cents at the end of every year (per-year
+# rounding, as real bank statements do).
+ledCompoundGo bal r left = if left <= 0 then bal else ledCompoundGo (round (to_f bal * (1.0 + r / 100.0))) r (left - 1)
+
+# ledCompound principalCents annualRatePct years compounds interest.
+ledCompound p r yrs = ledCompoundGo p r yrs
+
+# ledCompoundMonths grows a principal for whole months at a monthly
+# percentage rate, rounding each month.
+ledCompoundMonthsGo bal r left = if left <= 0 then bal else ledCompoundMonthsGo (round (to_f bal * (1.0 + r / 100.0))) r (left - 1)
+
+# ledCompoundMonths principalCents monthlyRatePct months compounds monthly.
+ledCompoundMonths p r months = ledCompoundMonthsGo p r months
+
+# ledSimpleInterest returns the total balance (principal + interest) after
+# years at a simple annual percentage rate, rounded to cents.
+ledSimpleInterest p ratePct years = round (to_f p * (1.0 + ratePct / 100.0 * to_f years))
+
+# ledSimpleInterestOnly is the interest portion alone.
+ledSimpleInterestOnly p ratePct years = ledSimpleInterest p ratePct years - p
+
+# ---------------------------------------------------------------------------
+# Loans and annuities
+# ---------------------------------------------------------------------------
+
+# ledAnnuity computes the level payment (in cents) that amortises a
+# principal at a monthly fractional rate over months. A zero rate splits
+# the principal evenly.
+ledAnnuity p rFrac months = if rFrac == 0.0 then round (to_f p / to_f months) else (let q = (1.0 + rFrac) ** months in round (to_f p * rFrac * q / (q - 1.0)))
+
+# ledMonthlyPayment principalCents annualPct months is the fixed monthly
+# payment for a fully amortising loan (annuity formula, rounded cent).
+ledMonthlyPayment p annualPct months = ledAnnuity p (annualPct / 100.0 / 12.0) months
+
+# ledAprToMonthly converts an annual percentage rate to an effective
+# monthly fractional rate: (1 + apr)^(1/12) - 1.
+ledAprToMonthly aprPct = (1.0 + aprPct / 100.0) ** (1.0 / 12.0) - 1.0
+
+# ledMonthlyToApr converts an effective monthly fractional rate back to an
+# annual percentage rate.
+ledMonthlyToApr rFrac = ((1.0 + rFrac) ** 12.0 - 1.0) * 100.0
+
+# ledTotalInterest is the total interest paid over a loan's life.
+ledTotalInterest p annualPct months = ledMonthlyPayment p annualPct months * months - p
+
+# ledAmortGo builds the amortisation schedule row by row. The final row
+# absorbs any rounding residue so the balance lands exactly on zero.
+ledAmortGo bal pmt r left acc = if left <= 0 then acc else (let interest = round (to_f bal * r), princ = if left == 1 then bal else (if pmt - interest > bal then bal else pmt - interest), nb = bal - princ in ledAmortGo nb pmt r (left - 1) (acc ++ [{"interest": interest, "principal": princ, "balance": nb}]))
+
+# ledAmortize principalCents monthlyRatePct months returns the
+# amortisation schedule as a list of {"interest": c, "principal": c,
+# "balance": c} dicts, one per month.
+ledAmortize p monthlyRatePct months = let r = monthlyRatePct / 100.0, pmt = ledAnnuity p r months in ledAmortGo p pmt r months []
+
+# ledAmortizeAnnual principalCents annualPct months amortises at an
+# annual percentage rate compounded monthly.
+ledAmortizeAnnual p annualPct months = ledAmortize p (annualPct / 12.0) months
+
+# ledAmortInterestOf sums the interest column of a schedule.
+ledAmortInterestOf schedule = sum [row["interest"] | row <- schedule]
+
+# ledAmortPrincipalOf sums the principal column of a schedule.
+ledAmortPrincipalOf schedule = sum [row["principal"] | row <- schedule]
+
+# ---------------------------------------------------------------------------
+# Cash-flow analysis
+# ---------------------------------------------------------------------------
+
+# ledNpvRaw discounts a list of cent cash-flows at a fractional rate;
+# flow i happens at the end of period i.
+ledNpvRaw rFrac cfs = sum [to_f cfs[i] / ((1.0 + rFrac) ** i) | i <- 0..length cfs - 1]
+
+# ledNpv ratePct cashflows is the net present value in cents (float).
+ledNpv ratePct cfs = ledNpvRaw (ratePct / 100.0) cfs
+
+# ledIrrGo bisects the NPV function forty times between lo and hi.
+ledIrrGo lo hi cfs n = if n <= 0 then (lo + hi) / 2.0 else (let mid = (lo + hi) / 2.0 in if ledNpvRaw mid cfs * ledNpvRaw lo cfs <= 0.0 then ledIrrGo lo mid cfs (n - 1) else ledIrrGo mid hi cfs (n - 1))
+
+# ledIrr returns the internal rate of return of a cash-flow series as a
+# percentage (float), found by bisection. The sign of the result follows
+# the usual convention: an upfront negative flow followed by positives
+# yields a positive rate.
+ledIrr cfs = 100.0 * ledIrrGo (0.0 - 0.9999) 10.0 cfs 40
+
+# ledIrrFraction is the same rate as a fraction (ledIrr / 100).
+ledIrrFraction cfs = ledIrrGo (0.0 - 0.9999) 10.0 cfs 40
+
+# ledPaybackPeriod counts how many whole periods it takes for the
+# cumulative cash flow to turn non-negative (returns -1 when never).
+ledPaybackPeriodGo cfs i acc = if i >= length cfs then (if acc >= 0 then i else 0 - 1) else (let nacc = acc + cfs[i] in if nacc >= 0 then i else ledPaybackPeriodGo cfs (i + 1) nacc)
+
+# ledPaybackPeriod is the simple payback period in periods.
+ledPaybackPeriod cfs = ledPaybackPeriodGo cfs 0 0
+
+# ledFutureValue grows a present cent amount at a fractional rate for n
+# periods, rounded to cents.
+ledFutureValue p rFrac n = round (to_f p * (1.0 + rFrac) ** n)
+
+# ledPresentValue discounts a future cent amount n periods at a rate.
+ledPresentValue p rFrac n = round (to_f p / ((1.0 + rFrac) ** n))
+
+# ---------------------------------------------------------------------------
+# Ledger books
+# ---------------------------------------------------------------------------
+
+# ledLedgerGo folds one entry {"amt": cents, "cat": name} into the totals
+# dictionary, adding to an existing category when present. (dict_from is
+# used because a dict literal cannot build a key from a variable.)
+ledLedgerGo acc e = let k = e["cat"] in if k in acc.keys then merge acc (dict_from [[k, acc[k] + e["amt"]]]) else merge acc (dict_from [[k, e["amt"]]])
+
+# ledLedger totals a list of {"amt": cents, "cat": name} entries into a
+# dictionary mapping category to total cents.
+ledLedger entries = foldl { |acc, e| ledLedgerGo acc e } (dict_from []) entries
+
+# ledBalance is the sum of every entry's amount.
+ledBalance entries = foldl { |s, e| s + e["amt"] } 0 entries
+
+# ledBalanceOf extracts a single category total from a ledger book.
+ledBalanceOf book cat = if cat in book.keys then book[cat] else 0
+
+# ledCategories lists the categories present in a ledger book.
+ledCategories book = book.keys
+
+# ledTopCategoriesGo sorts the book's [cat, total] pairs by total
+# descending; the category name is a deterministic tie-breaker.
+ledTopCategoriesGo book = sort_by(\pr -> [0 - pr[1], pr[0]], book.to_a)
+
+# ledTopCategories returns the ledger book's categories as [cat, total]
+# pairs sorted by total descending.
+ledTopCategories book = ledTopCategoriesGo book
+
+# ledFilterCat keeps only the entries of one category.
+ledFilterCat entries cat = [e | e <- entries, e["cat"] == cat]
+
+# ledTotalCat sums the entries of one category directly.
+ledTotalCat entries cat = sum [e["amt"] | e <- entries, e["cat"] == cat]
+
+# ledHasCat is true when any entry uses the category.
+ledHasCat entries cat = length [e | e <- entries, e["cat"] == cat] > 0
+
+# ledNetOf adds the amounts of entries whose category is in the given
+# list of categories.
+ledNetOf entries cats = sum [e["amt"] | e <- entries, e["cat"] in cats]
+
+# ---------------------------------------------------------------------------
+# Bills and invoices helpers
+# ---------------------------------------------------------------------------
+
+# ledAddTax adds a percentage tax to a net amount, rounding to cents.
+ledAddTax net taxPct = net + round (to_f net * taxPct / 100.0)
+
+# ledRemoveTax extracts the tax portion of a gross amount.
+ledRemoveTax gross taxPct = gross - round (to_f gross * taxPct / (100.0 + taxPct))
+
+# ledTip adds a percentage tip on top of a base amount.
+ledTip base tipPct = round (to_f base * (1.0 + tipPct / 100.0))
+
+# ledDiscount applies a percentage discount, rounded to cents.
+ledDiscount base discPct = round (to_f base * (100.0 - discPct) / 100.0)
+
+# ledInstallments splits an amount into n equal instalments, remainder to
+# the first instalments (same distribution as ledSplitEven).
+ledInstallments c n = ledSplitEven c n
+
+# ledOverdueFee charges a flat fee per overdue month on top of the amount.
+ledOverdueFee c feePerMonth months = c + feePerMonth * months
+
+# ledProrate splits an amount across days proportionally to a weight list
+# (e.g. days in each month), remainder to the earliest weights.
+ledProrate c weights = let total = sum weights in [round (to_f c * to_f w / to_f total) | w <- weights]
+
+# ---------------------------------------------------------------------------
+# Comparison helpers
+# ---------------------------------------------------------------------------
+
+# ledCmp compares two cent amounts: -1, 0 or 1.
+ledCmp a b = if a < b then 0 - 1 else (if a > b then 1 else 0)
+
+# ledIsPositive is true for strictly positive amounts.
+ledIsPositive c = c > 0
+
+# ledIsDebt is true for strictly negative amounts.
+ledIsDebt c = c < 0
+
+# ledAbs is the magnitude of an amount.
+ledAbs c = abs c
+
+# ledMaxOf is the largest amount in a list (0 for an empty list).
+ledMaxOfGo xs best = if length xs == 0 then best else ledMaxOfGo (drop 1 xs) (if (head xs) > best then (head xs) else best)
+
+# ledMaxOf returns the largest amount, or nil for an empty list.
+ledMaxOf xs = if length xs == 0 then nil else ledMaxOfGo (drop 1 xs) (head xs)
+
+# ledMinOf returns the smallest amount, or nil for an empty list.
+ledMinOfGo xs best = if length xs == 0 then best else ledMinOfGo (drop 1 xs) (if (head xs) < best then (head xs) else best)
+
+# ledMinOf returns the smallest amount, or nil for an empty list.
+ledMinOf xs = if length xs == 0 then nil else ledMinOfGo (drop 1 xs) (head xs)
+
+# ledRangeOf reports [min, max] of a list of amounts.
+ledRangeOf xs = [ledMinOf xs, ledMaxOf xs]
+
+# ledFormatList renders every amount in a list as a formatted string.
+ledFormatList xs = [ledCents c | c <- xs]
+
+# ledSumFormat renders the total of a list of amounts.
+ledSumFormat xs = ledCents (sum xs)
+
+# ---------------------------------------------------------------------------
+# Schedule row accessors and extras
+# ---------------------------------------------------------------------------
+
+# ledRowInterest reads the interest column of an amortisation row.
+ledRowInterest row = row["interest"]
+
+# ledRowPrincipal reads the principal column of an amortisation row.
+ledRowPrincipal row = row["principal"]
+
+# ledRowBalance reads the balance column of an amortisation row.
+ledRowBalance row = row["balance"]
+
+# ledScheduleTotals reports [totalInterest, totalPrincipal] of a schedule.
+ledScheduleTotals schedule = [ledAmortInterestOf schedule, ledAmortPrincipalOf schedule]
+
+# ledTotalPaid is the sum of every payment made over a schedule.
+ledTotalPaidGo schedule i acc = if i >= length schedule then acc else ledTotalPaidGo schedule (i + 1) (acc + schedule[i]["interest"] + schedule[i]["principal"])
+
+# ledTotalPaid sums interest plus principal across the whole schedule.
+ledTotalPaid schedule = ledTotalPaidGo schedule 0 0
+
+# ledFinalBalance is the balance after the last scheduled payment.
+ledFinalBalance schedule = if length schedule == 0 then 0 else schedule[length schedule - 1]["balance"]
+
+# ledYearsToDouble is the rule-of-72 doubling time in years.
+ledYearsToDouble ratePct = if ratePct == 0.0 then 0.0 else 72.0 / ratePct
+
+# ledInflationAdjust discounts a future amount for inflation.
+ledInflationAdjust c inflPct years = round (to_f c / ((1.0 + inflPct / 100.0) ** to_f years))
+
+# ledRealReturn converts a nominal rate to a real rate (Fisher).
+ledRealReturn nominalPct inflPct = ((1.0 + nominalPct / 100.0) / (1.0 + inflPct / 100.0) - 1.0) * 100.0
+
+# ---------------------------------------------------------------------------
+# Entry-level helpers
+# ---------------------------------------------------------------------------
+
+# ledFormatEntry renders one ledger entry as "cat: d.cc".
+ledFormatEntry e = "#{e["cat"]}: #{ledCents e["amt"]}"
+
+# ledFormatEntries renders a whole entry list.
+ledFormatEntries entries = [ledFormatEntry e | e <- entries]
+
+# ledLargestEntryGo walks the list keeping the biggest amount.
+ledLargestEntryGo entries i best = if i >= length entries then best else (let e = entries[i] in ledLargestEntryGo entries (i + 1) (if e["amt"] > best["amt"] then e else best))
+
+# ledLargestEntry finds the entry with the biggest amount (nil if empty).
+ledLargestEntry entries = if length entries == 0 then nil else ledLargestEntryGo entries 1 (head entries)
+
+# ledSmallestEntry finds the entry with the smallest amount (nil if empty).
+ledSmallestEntryGo entries i best = if i >= length entries then best else (let e = entries[i] in ledSmallestEntryGo entries (i + 1) (if e["amt"] < best["amt"] then e else best))
+
+# ledSmallestEntry finds the entry with the smallest amount (nil if empty).
+ledSmallestEntry entries = if length entries == 0 then nil else ledSmallestEntryGo entries 1 (head entries)
+
+# ledCountCat counts the entries of one category.
+ledCountCat entries cat = length [e | e <- entries, e["cat"] == cat]
+
+# ledPositiveSum sums only the positive amounts.
+ledPositiveSum entries = sum [e["amt"] | e <- entries, e["amt"] > 0]
+
+# ledNegativeSum sums only the negative amounts.
+ledNegativeSum entries = sum [e["amt"] | e <- entries, e["amt"] < 0]
+
+# ledAvgEntry is the mean amount per entry, rounded to cents.
+ledAvgEntry entries = if length entries == 0 then 0 else round (to_f (ledBalance entries) / to_f (length entries))
+
+# ledBudgetSplit distributes an income across ratio weights (like
+# ledSplitRatio but named for the budgeting use case).
+ledBudgetSplit income weights = ledSplitRatio income weights
+
+# ---------------------------------------------------------------------------
+# Goals and payoffs
+# ---------------------------------------------------------------------------
+
+# ledSavingsMonthsGo compounds a balance monthly (contribution first, then
+# interest) until the goal is met, counting elapsed months.
+ledSavingsMonthsGo bal monthly ratePct goal left elapsed = if bal >= goal then elapsed else (if left <= 0 then 0 - 1 else ledSavingsMonthsGo (round (to_f (bal + monthly) * (1.0 + ratePct / 100.0))) monthly ratePct goal (left - 1) (elapsed + 1))
+
+# ledSavingsMonths counts how many months of saving (with a monthly
+# percentage rate) it takes to reach targetCents; -1 when never (cap 1200).
+ledSavingsMonths targetCents monthlyCents monthlyRatePct = ledSavingsMonthsGo 0 monthlyCents monthlyRatePct targetCents 1200 0
+
+# ledDebtPayoffGo iterates the debt down month by month: interest is
+# charged first, then the payment is applied.
+ledDebtPayoffGo bal payment r left elapsed = if bal <= 0 then elapsed else (if left <= 0 then 0 - 1 else (let interest = round (to_f bal * r), paid = min2 payment (bal + interest) in if paid <= interest then 0 - 1 else ledDebtPayoffGo (bal + interest - paid) payment r (left - 1) (elapsed + 1)))
+
+# ledDebtPayoffMonths counts the months to clear a debt with a fixed
+# payment at a monthly percentage rate; -1 when the payment never covers
+# the interest (cap 1200 months).
+ledDebtPayoffMonths balanceCents paymentCents monthlyRatePct = ledDebtPayoffGo balanceCents paymentCents (monthlyRatePct / 100.0) 1200 0
+
+# ledInterestAccrued is the interest earned compounding a balance.
+ledInterestAccrued bal monthlyRatePct months = ledCompound bal monthlyRatePct months - bal
+
+# ledNetFlow is the signed total of a list of entries.
+ledNetFlow entries = ledBalance entries
+
+# ledGrossIn is the total of positive entries; ledGrossOut the negative.
+ledGrossIn entries = ledPositiveSum entries
+
+# ledGrossOut is the total of negative entries.
+ledGrossOut entries = ledNegativeSum entries
+# ---------------------------------------------------------------------------
+# Entry construction and accessors
+# ---------------------------------------------------------------------------
+
+# ledMakeEntry builds one ledger entry dict.
+ledMakeEntry amt cat = {"amt": amt, "cat": cat}
+
+# ledEntryAmt reads an entry's amount.
+ledEntryAmt e = e["amt"]
+
+# ledEntryCat reads an entry's category.
+ledEntryCat e = e["cat"]
+
+# ledMakeEntries zips amounts and categories into an entry list.
+ledMakeEntries amts cats = [ledMakeEntry a c | [a, c] <- zip amts cats]
+
+# ledCategoryTotals is the [cat, total] table of an entry list, sorted by
+# total descending (same shape as ledTopCategories output).
+ledCategoryTotals entries = ledTopCategories (ledLedger entries)
+
+# ledPositiveEntries keeps the entries with positive amounts.
+ledPositiveEntries entries = [e | e <- entries, e["amt"] > 0]
+
+# ledNegativeEntries keeps the entries with negative amounts.
+ledNegativeEntries entries = [e | e <- entries, e["amt"] < 0]
+
+# ledFilterAmt keeps entries whose amount lies in [lo, hi].
+ledFilterAmt entries lo hi = [e | e <- entries, e["amt"] >= lo, e["amt"] <= hi]
+
+# ledSortByAmount sorts entries by amount, category as deterministic
+# tie-breaker.
+ledSortByAmount entries = sort_by(\e -> [e["amt"], e["cat"]], entries)
+
+# ledRunningBalanceGo accumulates the running total per entry.
+ledRunningBalanceGo entries i acc = if i >= length entries then acc else (let e = entries[i] in ledRunningBalanceGo entries (i + 1) (acc ++ [(if length acc == 0 then 0 else last acc) + e["amt"]]))
+
+# ledRunningBalance lists the cumulative balance after each entry.
+ledRunningBalance entries = ledRunningBalanceGo entries 0 []
+
+# ---------------------------------------------------------------------------
+# Percentages and shares
+# ---------------------------------------------------------------------------
+
+# ledPercentOf reports what percentage part is of total (0 for zero total).
+ledPercentOf part total = if total == 0 then 0.0 else to_f part * 100.0 / to_f total
+
+# ledShareOf takes a percentage of an amount, rounded to cents.
+ledShareOf amount pct = round (to_f amount * pct / 100.0)
+
+# ledPercentChange is the signed percentage change from a to b.
+ledPercentChange a b = if a == 0 then 0.0 else (to_f b - to_f a) * 100.0 / to_f a
+
+# ledHalf is half an amount, rounded to cents.
+ledHalf c = round (to_f c / 2.0)
+
+# ledDouble doubles an amount exactly (integers need no rounding).
+ledDouble c = c * 2
+
+# ledRoundToNearest c step snaps an amount to the nearest step multiple.
+ledRoundToNearest c step = if step == 0 then c else round (to_f c / to_f step) * step

@@ -1,0 +1,371 @@
+module Bigint
+
+# ---------------------------------------------------------------------------
+# Arbitrary-precision integers for Raskell.
+#
+# Representation: a bigint is a two-element list [sign, limbs].
+#   sign  is 1 or -1; zero is always the canonical [1, [0]].
+#   limbs is a list of base-10000 digits stored little-endian
+#         (limbs[0] is the least significant digit), each in 0..9999,
+#         with no trailing zero limbs except the single-limb zero.
+#
+# All arithmetic runs over these digit lists, so values are only limited
+# by available memory -- Int64 wraparound never occurs inside the package.
+# Intermediate Int64 quantities (limb products, carries) stay far below
+# 2^62 for any realistic input: a limb is < 10000, so a schoolbook product
+# term is < 1e8 and carries stay < 1e8.
+#
+# Division follows the language's built-in floor semantics:
+#   a = (biDiv a b) * b + (biMod a b)   with   0 <= biMod a b < |b|  when b > 0,
+#   and b < biMod a b <= 0              when b < 0.
+# ---------------------------------------------------------------------------
+
+# ---- internal helpers ----
+
+# Digit of a little-endian limb list at position i (0 when past the end).
+biLimbAt l i = if i < length l then l[i] else 0
+
+# True when a limb list represents the magnitude zero.
+biLimbsZero l = sum l == 0
+
+# A list of n zero limbs (n >= 0).
+biZeros n = [0 | i <- 1..n]
+
+# Strip trailing zero limbs (the most significant end); zero becomes [0].
+biTrim l = if length l == 0 then [0] else if last l == 0 then biTrim (init l) else l
+
+# Re-attach a sign to a magnitude, canonicalising zero to [1, [0]].
+biCanon s l = if biLimbsZero l then [1, [0]] else [s, l]
+
+# Integer sign of an Int64 (1, 0 or -1).
+biSignInt x = if x > 0 then 1 else if x < 0 then 0 - 1 else 0
+
+# Maximum of two Int64 values (own copy to avoid builtin surprises).
+biMaxI a b = if a > b then a else b
+
+# ---- small-integer add / multiply on limb lists ----
+
+# Add the small value d (0 <= d < 10000) at position 0, carrying upwards.
+biAddSmallGo l d i carry acc = let v = biLimbAt l i + (if i == 0 then d else 0) + carry; lim = v % 10000; c = v / 10000; acc2 = acc ++ [lim] in if i + 1 >= length l && c == 0 then acc2 else biAddSmallGo l d (i + 1) c acc2
+
+biAddSmall l d = biAddSmallGo l d 0 0 []
+
+# Multiply a limb list by the small factor k (0 <= k < 10000).
+biMulSmallGo l k i carry acc = if i >= length l then (if carry == 0 then acc else acc ++ [carry]) else let v = l[i] * k + carry in biMulSmallGo l k (i + 1) (v / 10000) (acc ++ [v % 10000])
+
+biMulSmall l k = biMulSmallGo l k 0 0 []
+
+# ---- construction ----
+
+# Magnitude of a non-negative Int64 as limbs (documented limit: n < 2^62).
+biFromIntUGo m acc = if m == 0 then (if length acc == 0 then [0] else acc) else biFromIntUGo (m / 10000) (acc ++ [m % 10000])
+
+biFromIntU m = biFromIntUGo m []
+
+# Int64 to bigint (limit: n > -2^62 so that negation does not wrap).
+biFromInt n = if n < 0 then biNeg [1, biFromIntU (0 - n)] else [1, biFromIntU n]
+
+# Exact Int64 back-conversion (limit: |value| < 2^62, else it wraps).
+biToIntGo l i acc = if i < 0 then acc else biToIntGo l (i - 1) (acc * 10000 + l[i])
+
+biToInt b = (if b[0] < 0 then 0 - 1 else 1) * biToIntGo b[1] (length b[1] - 1) 0
+
+# Float to bigint, truncating toward zero (limit: |f| < 2^62).
+biFromFloat f = if f >= 0.0 then [1, biFromIntU (floor f)] else biNeg [1, biFromIntU (floor (0.0 - f))]
+
+# Approximate float view of a bigint (loses precision past 2^53).
+biToFloatGo l v = foldl(\acc x -> acc * 10000.0 + to_f x, v, l)
+
+biToFloat b = (if b[0] < 0 then 0.0 - 1.0 else 1.0) * biToFloatGo (reverse b[1]) 0.0
+
+# ---- sign operations ----
+
+# Negate a bigint; negating zero yields zero.
+biNeg b = if biLimbsZero b[1] then [1, [0]] else [0 - b[0], b[1]]
+
+# Absolute value as a bigint.
+biAbs b = if b[0] < 0 then [1, b[1]] else b
+
+# ---- string conversion ----
+
+# Digit string to bigint; an optional leading '-' makes it negative.
+# Input must contain only ASCII digits (optionally one leading minus).
+biFromStrGo ds acc = if length ds == 0 then biTrim acc else biFromStrGo (tail ds) (biAddSmall (biMulSmall acc 10) (ord(head ds) - 48))
+
+biFromStr s = if length s > 0 && head s == "-" then biNeg [1, biFromStrGo (tail s) []] else [1, biFromStrGo s []]
+
+# Limb list to its decimal string.  Limbs are little-endian, so the most
+# significant limb is the last one (unpadded) and the rest are %04d.
+biLimbsToStr l = if length l == 0 then "0" else sprintf("%d", last l) ++ join(map(\x -> sprintf("%04d", x), reverse (init l)), "")
+
+# Bigint to decimal string, with a leading '-' when negative.
+biToStr b = (if b[0] < 0 && !(biLimbsZero b[1]) then "-" else "") ++ biLimbsToStr b[1]
+
+# ---- comparison ----
+
+# Compare magnitudes from the most significant limb downwards.
+biCmpMagGo a b i = if i < 0 then 0 else if a[i] != b[i] then (if a[i] > b[i] then 1 else 0 - 1) else biCmpMagGo a b (i - 1)
+
+biCmpMag a b = if length a != length b then (if length a > length b then 1 else 0 - 1) else biCmpMagGo a b (length a - 1)
+
+# Apply a sign to a magnitude comparison result.
+biCmpSigned s c = if s < 0 then 0 - c else c
+
+# Full three-way comparison: -1, 0 or 1.
+biCmp a b = if biIsZero a && biIsZero b then 0 else if biIsZero a then (if b[0] < 0 then 1 else 0 - 1) else if biIsZero b then (if a[0] < 0 then 0 - 1 else 1) else if a[0] < 0 && b[0] >= 0 then 0 - 1 else if a[0] >= 0 && b[0] < 0 then 1 else biCmpSigned a[0] (biCmpMag a[1] b[1])
+
+biIsZero b = biLimbsZero b[1]
+
+biIsNeg b = b[0] < 0 && !(biIsZero b)
+
+biEq a b = biCmp a b == 0
+
+biNeq a b = biCmp a b != 0
+
+biLt a b = biCmp a b < 0
+
+biLe a b = biCmp a b <= 0
+
+biGt a b = biCmp a b > 0
+
+biGe a b = biCmp a b >= 0
+
+biMax a b = if biCmp a b >= 0 then a else b
+
+biMin a b = if biCmp a b <= 0 then a else b
+
+# Sign of a bigint as an Int64: 1, 0 or -1.
+biSign b = if biIsZero b then 0 else b[0]
+
+# ---- magnitude add / subtract ----
+
+# Little-endian magnitude addition with carry.
+biAddMagGo a b i carry acc = if i >= length a && i >= length b then (if carry == 0 then acc else acc ++ [carry]) else let v = biLimbAt a i + biLimbAt b i + carry in biAddMagGo a b (i + 1) (v / 10000) (acc ++ [v % 10000])
+
+biAddMag a b = biTrim (biAddMagGo a b 0 0 [])
+
+# Little-endian magnitude subtraction with borrow; caller guarantees a >= b.
+biSubMagGo a b i borrow acc = if i >= length a then biTrim acc else let v = biLimbAt a i - biLimbAt b i - borrow; lim = if v < 0 then v + 10000 else v; bor = if v < 0 then 1 else 0 in biSubMagGo a b (i + 1) bor (acc ++ [lim])
+
+biSubMag a b = biSubMagGo a b 0 0 []
+
+# ---- addition / subtraction ----
+
+# Signed addition: same signs add magnitudes, different signs subtract.
+biAdd a b = if biIsZero a then b else if biIsZero b then a else if a[0] == b[0] then [a[0], biAddMag a[1] b[1]] else if biCmpMag a[1] b[1] == 0 then [1, [0]] else if biCmpMag a[1] b[1] > 0 then [a[0], biSubMag a[1] b[1]] else [b[0], biSubMag b[1] a[1]]
+
+# Subtraction is addition of the negation.
+biSub a b = biAdd a (biNeg b)
+
+# ---- multiplication ----
+
+# Schoolbook multiply: sum a[i] * b[k-i] over valid i for output position k.
+biMulDigitSum a b k = sum [a[i] * b[k - i] | i <- 0..length a - 1, k - i >= 0, k - i <= length b - 1]
+
+# Build all n output limbs of a magnitude product, low to high, with carry.
+biMulLoop a b n k carry acc = if k >= n then (if carry == 0 then acc else acc ++ [carry]) else let total = biMulDigitSum a b k + carry in biMulLoop a b n (k + 1) (total / 10000) (acc ++ [total % 10000])
+
+# Magnitude multiplication (schoolbook), result trimmed.
+biMulMag a b = if length a == 0 || length b == 0 then [0] else biTrim (biMulLoop a b (length a + length b) 0 0 [])
+
+# Signed schoolbook multiplication.
+biMul a b = if biIsZero a || biIsZero b then [1, [0]] else [a[0] * b[0], biMulMag a[1] b[1]]
+
+# ---- Karatsuba multiplication ----
+
+# Shift a little-endian magnitude up by h limbs (multiply by 10000^h).
+biShiftLimbs l h = if h <= 0 then l else l ++ biZeros h
+
+# Right-pad a magnitude with zero limbs up to length n.
+biPad l n = l ++ biZeros (n - length l)
+
+# Recursive Karatsuba on magnitudes: split at the halfway point h, combine
+# z0 = lo*lo, z2 = hi*hi, z1 = (lo+hi)*(lo+hi) - z0 - z2, fall back to
+# schoolbook below 16 limbs (64 digits) per side.
+biMulKMag a b = if biMaxI (length a) (length b) <= 16 then biMulMag a b else biMulKMagStep a b
+
+biMulKMagStep a b = let n = biMaxI (length a) (length b); h = (n + 1) / 2; pa = biPad a n; pb = biPad b n; al = take h pa; ah = drop h pa; bl = take h pb; bh = drop h pb; z0 = biMulKMag al bl; z2 = biMulKMag ah bh; z1 = biSubMag (biSubMag (biMulKMag (biAddMag al ah) (biAddMag bl bh)) z0) z2 in biTrim (biAddMag z0 (biAddMag (biShiftLimbs z1 h) (biShiftLimbs z2 (2 * h))))
+
+# Signed Karatsuba multiplication (identical results to biMul).
+biMulKaratsuba a b = if biIsZero a || biIsZero b then [1, [0]] else [a[0] * b[0], biMulKMag a[1] b[1]]
+
+# ---- division ----
+
+# Largest q in [lo, hi] with q * lb <= rem, found by binary search.
+biFindQ rem lb lo hi = if lo >= hi then lo else let m = (lo + hi + 1) / 2 in if biCmpMag (biMulMag lb [m]) rem <= 0 then biFindQ rem lb m hi else biFindQ rem lb lo (m - 1)
+
+# Long division over limbs, most significant first.  Returns [qLimbs, rLimbs]
+# as magnitudes (truncating: remainder carries the sign of the dividend).
+# Each step: rem <- rem*10000 + limb, qd <- floor(rem / lb), rem <- rem - qd*lb.
+biDivModMagGo la lb i qAcc rem = if i < 0 then [biTrim (reverse qAcc), biTrim rem] else let d = la[i]; rem2 = biTrim (biAddSmall (biMulSmall rem 10000) d); qd = biFindQ rem2 lb 0 9999; rem3 = biSubMag rem2 (biMulMag lb [qd]) in biDivModMagGo la lb (i - 1) (qAcc ++ [qd]) rem3
+
+biDivModMag la lb = if biCmpMag la lb < 0 then [[0], biTrim la] else biDivModMagGo la lb (length la - 1) [] []
+
+# Signed division with the language's floor semantics: quotient floors
+# toward negative infinity and the remainder takes the divisor's sign.
+# Truncating division differs only when the signs differ and there is a
+# non-zero remainder; then quotient loses one and remainder gains |b|.
+biDivMod a b = if biIsZero b then raise("biDivMod: division by zero") else let dm = biDivModMag a[1] b[1]; qt = [a[0] * b[0], dm[0]]; rt = [a[0], dm[1]] in if biLimbsZero dm[1] || a[0] * b[0] > 0 then [biCanon qt[0] qt[1], biCanon rt[0] rt[1]] else [biCanon (a[0] * b[0]) (biAddMag dm[0] [1]), biCanon b[0] (biSubMag b[1] dm[1])]
+
+# Floor quotient.
+biDiv a b = (biDivMod a b)[0]
+
+# Floor remainder (same sign as the divisor).
+biMod a b = (biDivMod a b)[1]
+
+# ---- exponentiation and sequences ----
+
+# Exponentiation by squaring; exponent must be a non-negative Int64.
+biPowGo b e acc = if e == 0 then acc else if e % 2 == 0 then biPowGo (biMul b b) (e / 2) acc else biPowGo (biMul b b) ((e - 1) / 2) (biMul acc b)
+
+# b raised to the non-negative integer power e (biPow b 0 = 1).
+biPow b e = if e < 0 then raise("biPow: negative exponent") else biPowGo b e [1, [1]]
+
+# Exact n! for 0 <= n < ~1000 (fold, not recursion, to keep depth flat).
+biFactorial n = foldl(\acc k -> biMul acc (biFromInt k), [1, [1]], [1..n])
+
+# Exact Fibonacci number: fib 0 = 0, fib 1 = 1, via an iterative pair fold.
+biFibonacci n = (foldl(\st i -> [st[1], biAdd st[0] st[1]], [[1, [0]], [1, [1]]], [0 .. n - 1]))[0]
+
+# Fast-doubling Fibonacci modulo m: F(2k) = F(k)*(2F(k+1) - F(k)),
+# F(2k+1) = F(k+1)^2 + F(k)^2.  Recursion depth is log2(n), so fib of
+# astronomically large indices mod m stays cheap.
+biFibFDGo k m = if k == 0 then [[1, [0]], [1, [1]]] else let p = biFibFDGo (k / 2) m; a = p[0]; b = p[1]; c = biMod (biMul a (biSub (biMul (biFromInt 2) b) a)) m; d = biMod (biAdd (biMul b b) (biMul a a)) m in if k % 2 == 0 then [c, d] else [d, biMod (biAdd c d) m]
+
+# fib(n) mod m via fast doubling (m must be non-zero).
+biFibonacciMod n m = if biIsZero m then raise("biFibonacciMod: zero modulus") else (biFibFDGo n m)[0]
+
+# ---- integer square root ----
+
+# Newton iterations from above: x <- (x + n/x) / 2 until it stops decreasing.
+biSqrtIter n x = let y = biDiv (biAdd x (biDiv n x)) (biFromInt 2) in if biCmp y x >= 0 then x else biSqrtIter n y
+
+# Floor of the integer square root of a non-negative bigint.
+biSqrt n = if biIsNeg n then raise("biSqrt: negative input") else if biIsZero n then [1, [0]] else biSqrtIter n (biPow (biFromInt 10) (2 * length n[1] + 1))
+
+# ---- gcd / lcm ----
+
+# Euclidean algorithm over bigints (always non-negative result).
+biGcd a b = if biIsZero b then biAbs a else biGcd b (biMod a b)
+
+# Least common multiple; lcm 0 x = lcm x 0 = 0.
+biLcm a b = if biIsZero a || biIsZero b then [1, [0]] else biAbs (biMul a (biDiv b (biGcd a b)))
+
+# Gcd / lcm of a non-empty list of bigints.
+biGcdList xs = foldl(\a x -> biGcd a x, head xs, tail xs)
+
+biLcmList xs = foldl(\a x -> biLcm a x, head xs, tail xs)
+
+# ---- list folds over bigints ----
+
+biSumList xs = foldl(\a x -> biAdd a x, [1, [0]], xs)
+
+biProdList xs = foldl(\a x -> biMul a x, [1, [1]], xs)
+
+biMaxList xs = foldl(\a x -> biMax a x, head xs, tail xs)
+
+biMinList xs = foldl(\a x -> biMin a x, head xs, tail xs)
+
+# ---- small-integer combinations ----
+
+# Add / multiply by an Int64 (limit: |k| < 2^62).
+biAddInt a k = biAdd a (biFromInt k)
+
+biMulInt a k = biMul a (biFromInt k)
+
+# Last decimal digit and parity.
+biLastDigit b = last b[1] % 10
+
+biIsEven b = biLastDigit b % 2 == 0
+
+biIsOdd b = !(biIsEven b)
+
+# Number of decimal digits in the magnitude.
+biDigits b = length (biToStr b)
+
+# ---- combinatorics ----
+
+# Binomial coefficient n choose k (exact; 0 <= k <= n).
+biBinomial n k = biDiv (biFactorial n) (biMul (biFactorial k) (biFactorial (n - k)))
+
+# Catalan number C_n = binomial(2n, n) / (n + 1).
+biCatalan n = biDiv (biBinomial (2 * n) n) (biFromInt (n + 1))
+
+# ---- primality ----
+
+# Trial division up to the integer square root; n < 2^62 recommended
+# (biToInt of the root must fit).
+biIsPrime n = biCmp n (biFromInt 2) >= 0 && all(\d -> !(biIsZero (biMod n (biFromInt d))), [2 .. biToInt (biSqrt n)])
+
+# All primes up to n (as Int64s) by trial division.
+biPrimesUpTo n = [x | x <- 2..n, biIsPrime (biFromInt x)]
+
+# True when n is the exact square of some bigint.
+biPerfectSquare n = if biIsNeg n then false else biCmp (biMul (biSqrt n) (biSqrt n)) n == 0
+
+# ---- modular arithmetic ----
+
+# Square-and-multiply modular exponentiation: b^e mod m for e >= 0.
+biModPowGo b e m acc = if e == 0 then acc else biModPowGo (biMod (biMul b b) m) (e / 2) m (if e % 2 == 0 then acc else biMod (biMul acc b) m)
+
+biModPow b e m = if e < 0 then raise("biModPow: negative exponent") else if biIsZero m then raise("biModPow: zero modulus") else biModPowGo (biMod b m) e m (biMod [1, [1]] m)
+
+# Modular inverse via Fermat: a^(p-2) mod p.  p must be prime and a not
+# divisible by p; the exponent p-2 goes through Int64, so p < 2^62.
+biModInverse a p = if biIsZero a then raise("biModInverse: zero") else biModPow a (biToInt p - 2) p
+
+# ---- extended gcd and factorisation ----
+
+# Extended Euclidean algorithm: returns [g, x, y] with a*x + b*y = g = gcd(a, b).
+biExtGcdGo orr r os s ot t = if biIsZero r then [orr, os, ot] else let q = biDiv orr r in biExtGcdGo r (biSub orr (biMul q r)) s (biSub os (biMul q s)) t (biSub ot (biMul q t))
+
+biExtendedGcd a b = biExtGcdGo a b [1, [1]] [1, [0]] [1, [0]] [1, [1]]
+
+# Modular inverse for ANY coprime modulus (not just primes), via extended gcd.
+biModInverse2 a m = if biIsZero m then raise("biModInverse2: zero modulus") else let eg = biExtendedGcd a m in biMod eg[1] m
+
+# True when gcd(a, b) = 1.
+biIsCoprime a b = biEq (biGcd a b) (biFromInt 1)
+
+# Prime factorisation with multiplicity, ascending (trial division;
+# recursion depth grows with the number of factors and the smallest one).
+biPrimeFactorsGo n d acc = if biCmp (biMul d d) n > 0 then (if biIsZero n then acc else acc ++ [n]) else if biIsZero (biMod n d) then biPrimeFactorsGo (biDiv n d) d (acc ++ [d]) else biPrimeFactorsGo n (biAddInt d 1) acc
+
+biPrimeFactors n = if biCmp n (biFromInt 2) < 0 then [] else biPrimeFactorsGo n (biFromInt 2) []
+
+# Euler's totient: count of k in 1..n coprime to n (n must fit in Int64).
+biTotient n = length [x | x <- 1..n, biEq (biGcd (biFromInt x) (biFromInt n)) (biFromInt 1)]
+
+# All positive divisors of n (n must fit in Int64).
+biDivisors n = [d | d <- 1..n, biIsZero (biMod (biFromInt n) (biFromInt d))]
+
+# Sum of all positive divisors of n (sigma function).
+biSumDivisors n = biSumList (map biFromInt (biDivisors n))
+
+# Smallest prime strictly greater than n (Int64 arithmetic).
+biNextPrimeGo n = if biIsPrime (biFromInt (n + 1)) then n + 1 else biNextPrimeGo (n + 1)
+
+biNextPrime n = biNextPrimeGo n
+
+# Chinese remainder theorem for two congruences with coprime moduli:
+# returns [x, m1*m2] where x is the unique solution modulo m1*m2.
+biCRT2 a1 m1 a2 m2 = let inv = biModInverse m1 m2; t = biMod (biMul (biSub a2 a1) inv) m2 in [biAdd a1 (biMul m1 t), biMul m1 m2]
+
+# ---- other bases ----
+
+# Value of one digit character in bases up to 36 (0-9, a-z, A-Z).
+biDigitVal c = let o = ord c in if o >= 48 && o <= 57 then o - 48 else if o >= 97 && o <= 122 then o - 87 else if o >= 65 && o <= 90 then o - 55 else raise("biDigitVal: bad digit")
+
+# Digit value to its character (lowercase letters for 10..35).
+biDigitChar d = if d < 10 then chr(48 + d) else chr(87 + d)
+
+# Parse a string in the given base (2..36), optional leading '-'.
+biFromBaseGo ds acc base = if length ds == 0 then biTrim acc else biFromBaseGo (tail ds) (biAddSmall (biMulSmall acc base) (biDigitVal (head ds))) base
+
+biFromBaseStr s base = if length s > 0 && head s == "-" then biNeg [1, biFromBaseGo (tail s) [] base] else [1, biFromBaseGo s [] base]
+
+# Render in the given base (bd is the base as a bigint); recursion depth
+# is one per output digit, so keep big binary/hex values under ~1000 digits.
+biToBaseGo n bd acc = if biIsZero n then (if length acc == 0 then "0" else acc) else biToBaseGo (biDiv n bd) bd (biDigitChar (biToInt (biMod n bd)) ++ acc)
+
+biToBaseStr b base = (if b[0] < 0 && !(biIsZero b) then "-" else "") ++ biToBaseGo (biAbs b) (biFromInt base) ""

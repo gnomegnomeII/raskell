@@ -1,0 +1,87 @@
+import ../../stdlib/graph
+
+# Fixed graphs so every golden line is deterministic.
+# Nodes are strings; the undirected graph g1 is a ladder:
+# a-b, a-c, b-d, c-d, d-e, e-f.
+
+gEmpty = dict_from []
+
+g1 = gAddEdge (gAddEdge (gAddEdge (gAddEdge (gAddEdge (gAddEdge gEmpty "a" "b") "a" "c") "b" "d") "c" "d") "d" "e") "e" "f"
+
+# Directed chain graph: a->b, a->c, b->d, c->d, d->e (acyclic).
+g2 = gAddEdgeDir (gAddEdgeDir (gAddEdgeDir (gAddEdgeDir (gAddEdgeDir gEmpty "a" "b") "a" "c") "b" "d") "c" "d") "d" "e"
+
+# Same plus e->a closes a directed cycle.
+g3 = gAddEdgeDir g2 "e" "a"
+
+# Two small components plus one isolated node.
+g4 = gAddEdge (gAddEdge (dict_from [["e", []]]) "c" "d") "a" "b"
+
+# Path graph, no cycle.
+g6 = gAddEdge (gAddEdge gEmpty "p" "q") "q" "r"
+
+# Weighted graph used for MST and Dijkstra: the eight edges below.
+g5 = gAddEdge (gAddEdge (gAddEdge (gAddEdge (gAddEdge (gAddEdge (gAddEdge (gAddEdge gEmpty "a" "b") "a" "c") "b" "c") "b" "d") "c" "d") "d" "e") "e" "f") "d" "f"
+
+gNodes5 = ["a", "b", "c", "d", "e", "f"]
+
+gEdges = [["a", "b", 4], ["a", "c", 2], ["b", "c", 1], ["b", "d", 5], ["c", "d", 8], ["d", "e", 3], ["e", "f", 6], ["d", "f", 7]]
+
+gWeights = dict_from [["a|b", 4], ["a|c", 2], ["b|c", 1], ["b|d", 5], ["c|d", 8], ["d|e", 3], ["e|f", 6], ["d|f", 7]]
+
+# Bipartite cases: even path (true) and triangle (false).
+g7 = gAddEdge (gAddEdge (gAddEdge gEmpty "a" "b") "b" "c") "c" "d"
+
+g8 = gAddEdge (gAddEdge (gAddEdge gEmpty "a" "b") "b" "c") "c" "a"
+
+# Triangle a-b-c plus a pendant d, for the clustering coefficient.
+g9 = gAddEdge (gAddEdge (gAddEdge (gAddEdge gEmpty "a" "b") "b" "c") "c" "a") "a" "d"
+
+gKruskalResult = gKruskal gNodes5 gEdges
+
+gPrimResult = gPrim g5 gWeights "a"
+
+gDij = gDijkstra g5 gWeights "a"
+
+main =
+  puts "== traversals =="
+  puts (gBfs g1 "a")
+  puts (gDfs g1 "a")
+  puts [[k, (gDistances g1 "a")[k]] | k <- gNodes g1]
+  puts (gShortestPathHop g1 "a" "f")
+  puts (gShortestPathHop g1 "a" "zz")
+  puts (gConnected g1 "a" "f")
+  puts (gConnected g1 "f" "z")
+  puts "== topo and cycles =="
+  puts (gTopoSort g2)
+  puts (gHasCycleDir g2)
+  puts (gTopoSort g3)
+  puts (gHasCycleDir g3)
+  puts (gHasCycleUndir g1)
+  puts (gHasCycleUndir g6)
+  puts "== components =="
+  puts (gComponents g4)
+  puts (length (gComponents g4))
+  puts "== mst =="
+  puts gKruskalResult
+  puts (sum [e[2] | e <- gKruskalResult])
+  puts gPrimResult
+  puts (sum [e[2] | e <- gPrimResult])
+  puts "== bipartite =="
+  puts (gIsBipartite g7)
+  puts (gIsBipartite g8)
+  puts "== dijkstra =="
+  puts (join [sprintf "%s=%.1f" k gDij[k] | k <- gNodes g5] ", ")
+  puts (gDijkstraPath g5 gWeights "a" "f")
+  puts (gDijkstraPath g5 gWeights "a" "a")
+  puts (gDijkstraPath g5 gWeights "f" "a")
+  puts "== degrees =="
+  puts (gDegree g5 "b")
+  puts (gOutDegree g2 "a")
+  puts (gInDegree g2 "d")
+  puts (gInDegree g2 "a")
+  puts [[k, (gReverseDir g2)[k]] | k <- gNodes (gReverseDir g2)]
+  puts "== clustering =="
+  puts (sprintf "%.4f" (gClusteringCoef g9 "a"))
+  puts (sprintf "%.4f" (gClusteringCoef g9 "b"))
+  puts (sprintf "%.4f" (gClusteringCoef g9 "d"))

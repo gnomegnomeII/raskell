@@ -3,8 +3,6 @@ module Parser.Parser where
 import AST.AST
 import Lexer.Lexer
 import Data.Int (Int64)
-import Data.IORef (IORef, newIORef, readIORef, modifyIORef')
-import System.IO.Unsafe (unsafePerformIO)
 
 newtype Parser a = Parser { runP :: [Tok] -> Either String (a, [Tok]) }
 
@@ -36,28 +34,6 @@ failP msg = Parser (\ts -> Left (case ts of [] -> msg; (t : _) -> "line " ++ sho
 altP :: Parser a -> Parser a -> Parser a
 altP (Parser p) q = Parser (\ts -> case p ts of Right r -> Right r; Left _ -> runP q ts)
 
-
--- `in` as an operator is suppressed while parsing the value of a let
--- binding, where a bare `in` terminates the binding instead.
-{-# NOINLINE noInFlag #-}
-noInFlag :: IORef Int
-noInFlag = unsafePerformIO (newIORef 0)
-
-{-# NOINLINE letDepth #-}
-letDepth :: IORef Int
-letDepth = unsafePerformIO (newIORef 0)
-
-inSuppressed :: Parser Bool
-inSuppressed = do
-  f <- liftIORead noInFlag
-  d <- liftIORead letDepth
-  return (f > 0 && f >= d)
-
-liftIORead :: IORef a -> Parser a
-liftIORead r = Parser (\ ts -> Right (unsafePerformIO (readIORef r), ts))
-
-liftIOMod :: IORef Int -> (Int -> Int) -> Parser ()
-liftIOMod r f = Parser (\ ts -> Right ((unsafePerformIO (modifyIORef' r f)), ts))
 
 attempt :: Parser a -> Parser (Maybe a)
 attempt p = Parser (\ts -> case runP p ts of Right (a, rest) -> Right (Just a, rest); Left _ -> Right (Nothing, ts))
@@ -334,15 +310,21 @@ parsePatternOnLine = do
 parseClauseRest :: [Pattern] -> Parser Clause
 parseClauseRest = parseClauseRestAt Nothing
 
+parseClauseRestIn :: Bool -> [Pattern] -> Parser Clause
+parseClauseRestIn noIn = parseClauseRestAtIn noIn Nothing
+
 parseClauseRestAt :: Maybe Int -> [Pattern] -> Parser Clause
-parseClauseRestAt baseCol pats = do
+parseClauseRestAt = parseClauseRestAtIn False
+
+parseClauseRestAtIn :: Bool -> Maybe Int -> [Pattern] -> Parser Clause
+parseClauseRestAtIn noIn baseCol pats = do
   mg <- ifNotBar
   eq <- eatOp "="
   if not eq
     then failP "expected '=' in definition"
     else do
       skipNL
-      body <- parseBodyAndWhere baseCol
+      body <- parseBodyAndWhereIn noIn baseCol
       return (Clause pats mg body)
   where
     ifNotBar = do
@@ -356,8 +338,11 @@ parseClauseRestAt baseCol pats = do
         else return Nothing
 
 parseBodyAndWhere :: Maybe Int -> Parser Expr
-parseBodyAndWhere Nothing = parseExprWithWhere
-parseBodyAndWhere (Just col) = do
+parseBodyAndWhere = parseBodyAndWhereIn False
+
+parseBodyAndWhereIn :: Bool -> Maybe Int -> Parser Expr
+parseBodyAndWhereIn _ Nothing = parseExprWithWhereIn True
+parseBodyAndWhereIn noIn (Just col) = do
   stmts <- parseBodySeq col
   saved <- getToks
   skipSeps
@@ -397,8 +382,11 @@ parseBodySeq col = do
       _ -> False
 
 parseExprWithWhere :: Parser Expr
-parseExprWithWhere = do
-  body <- parseExpr
+parseExprWithWhere = parseExprWithWhereIn False
+
+parseExprWithWhereIn :: Bool -> Parser Expr
+parseExprWithWhereIn noIn = do
+  body <- parseExprIn noIn
   saved <- getToks
   skipSeps
   isW <- atIdent "where"
@@ -443,9 +431,7 @@ parseLetBind = do
             Just nb -> return nb
             Nothing -> do
               pats <- manyPatterns
-              liftIOMod noInFlag (+ 1)
-              cl <- parseClauseRest pats
-              liftIOMod noInFlag (\ k -> k - 1)
+              cl <- parseClauseRestIn True pats
               return (name, cl)
     _ -> failP "expected binding"
 
@@ -1006,6 +992,67 @@ parseExprCmd = parseExprMode True
 parseExpr :: Parser Expr
 parseExpr = parseExprMode False
 
+parseExprIn :: Bool -> Parser Expr
+parseExprIn noIn = parseExprModeIn noIn False
+
+parseExprModeIn :: Bool -> Bool -> Parser Expr
+parseExprModeIn noIn cmd = do
+  isLet <- atIdent "let"
+  isIf <- atIdent "if"
+  isUnless <- atIdent "unless"
+  isCase <- atIdent "case"
+  isWhile <- atIdent "while"
+  isForKw <- atIdent "for"
+  isDo <- atIdent "do"
+  isBegin <- atIdent "begin"
+  isRet <- atIdent "return"
+  isTry <- atIdent "try"
+  isBreak <- atIdent "break"
+  isNext <- atIdent "next"
+  isThrowKw <- atIdent "throw"
+  isLam <- atOp "\\"
+  isLazy <- atIdent "lazy"
+  isForce <- atIdent "force"
+  if isLet
+    then parseLetExpr
+    else if isIf
+      then parseIfExprIn noIn False
+      else if isUnless
+        then parseIfExprIn noIn True
+        else if isCase
+          then parseCaseExpr
+          else if isWhile
+            then parseWhileExpr
+            else if isForKw
+              then parseForExpr
+              else if isDo
+                then parseDoExpr
+                else if isBegin
+                  then parseBeginExpr
+                  else if isRet
+                    then parseReturnExpr
+                    else if isTry
+                      then parseTryExpr
+                      else if isBreak
+                        then nextTok >> return EBreak
+                        else if isNext
+                          then nextTok >> return ENext
+                          else if isThrowKw
+                            then do
+                              nextTok
+                              t <- peekTok
+                              e <- if isSepTok t || tKind t == TEOF then return (ELit LNil) else parseExprIn noIn
+                              return (EThrow e)
+                            else if isLam
+                              then parseLambdaExpr
+                              else if isLazy
+                                then ELazy <$> parseDollar False
+                                else if isForce
+                                  then (do skipNLForce; EForce <$> parseDollar False)
+                                  else parsePipeIn noIn cmd
+  where
+    skipNLForce = return ()
+
 parseExprNoIn :: Parser Expr
 parseExprNoIn = parsePipeIn True False
 
@@ -1095,9 +1142,7 @@ parseReturnExpr = do
 parseLetExpr :: Parser Expr
 parseLetExpr = do
   expectIdent "let"
-  liftIOMod letDepth (+ 1)
   (binds, patternBinds) <- parseLetBinds
-  liftIOMod letDepth (\ k -> k - 1)
   expectIdent "in"
   skipNL
   body <- parseExpr
@@ -1154,7 +1199,10 @@ manyPatternsToArrow = go []
             Nothing -> setToks saved >> failP "expected lambda parameter"
 
 parseIfExpr :: Bool -> Parser Expr
-parseIfExpr invert = do
+parseIfExpr = parseIfExprIn False
+
+parseIfExprIn :: Bool -> Bool -> Parser Expr
+parseIfExprIn noIn invert = do
   if invert then expectIdent "unless" else expectIdent "if"
   condRaw <- parseExpr
   let cond = if invert then ENot condRaw else condRaw
@@ -1164,14 +1212,14 @@ parseIfExpr invert = do
   if hasThen
     then do
       skipNL
-      th <- parseExpr
+      th <- parseExprIn noIn
       saved2 <- getToks
       skipSeps
       hasElse <- eatIdent "else"
       if hasElse
         then do
           skipNL
-          el <- parseExpr
+          el <- parseExprIn noIn
           return (EIf cond th el)
         else do
           setToks saved2
@@ -1491,32 +1539,24 @@ parseCmpIn noIn cmd = do
               cmpRest (EInfix (stripBackticks op) l r)
         TIdent "in"
           | not noIn -> do
-              suppressed <- inSuppressed
-              if suppressed
-                then return l
-                else do
-                  nextTok
-                  skipNL
-                  r <- parseRangeL cmd
-                  cmpRest (EMethod r "include?" [l])
+              nextTok
+              skipNL
+              r <- parseRangeL cmd
+              cmpRest (EMethod r "include?" [l])
         TIdent "not"
           | not noIn -> do
-              suppressed <- inSuppressed
-              if suppressed
-                then return l
-                else do
-                  saved <- getToks
+              saved <- getToks
+              _ <- nextTok
+              isIn <- atIdent "in"
+              if isIn
+                then do
                   _ <- nextTok
-                  isIn <- atIdent "in"
-                  if isIn
-                    then do
-                      _ <- nextTok
-                      skipNL
-                      r <- parseRangeL cmd
-                      cmpRest (ENot (EMethod r "include?" [l]))
-                    else do
-                      setToks saved
-                      return l
+                  skipNL
+                  r <- parseRangeL cmd
+                  cmpRest (ENot (EMethod r "include?" [l]))
+                else do
+                  setToks saved
+                  return l
         _ -> return l
 
 isBacktickOp :: String -> Bool
@@ -1680,14 +1720,14 @@ parseAppL cmd = do
               args <- parseParenArgs
               argsLoop startLine (ECall f (reverse acc ++ args)) []
             else do
-              arg <- parsePostfixExpr
+              arg <- parsePostfixExprNB
               hasComma <- if cmd && isCallableForm f
                             then eatPunct ','
                             else return False
               if hasComma
                 then do
                   skipNL
-                  arg2 <- parsePostfixExpr
+                  arg2 <- parsePostfixExprNB
                   argsLoop startLine f (arg2 : arg : acc)
                 else argsLoop startLine f (arg : acc)
         else do
@@ -1753,32 +1793,48 @@ canStartMethodArg = do
            _ -> canStartAppArg False
 
 parsePostfixExpr :: Parser Expr
-parsePostfixExpr = do
+parsePostfixExpr = parsePostfixExprS True
+
+parsePostfixExprNB :: Parser Expr
+parsePostfixExprNB = parsePostfixExprS False
+
+parsePostfixExprS :: Bool -> Parser Expr
+parsePostfixExprS steal = do
+  isNotWord <- atIdent "not"
+  if isNotWord
+    then do
+      nextTok
+      e <- parsePostfixExprS steal
+      return (ENot e)
+    else parsePostfixExprGoS steal
+
+parsePostfixExprGoS :: Bool -> Parser Expr
+parsePostfixExprGoS steal = do
   isBnot <- atOp "~"
   if isBnot
     then do
       nextTok
-      e <- parsePostfixExpr
+      e <- parsePostfixExprS steal
       return (ECall (EVar "bnot") [e])
-    else postfixExprTail
+    else postfixExprTailS steal
 
-postfixExprTail :: Parser Expr
-postfixExprTail = do
+postfixExprTailS :: Bool -> Parser Expr
+postfixExprTailS steal = do
   isNeg <- atOp "-"
   isNot <- atOp "!"
   if isNeg
     then do
       nextTok
-      e <- parsePostfixExpr
+      e <- parsePostfixExprS steal
       return (ENeg e)
     else if isNot
       then do
         nextTok
-        e <- parsePostfixExpr
+        e <- parsePostfixExprS steal
         return (ENot e)
       else do
         a <- parseAtom
-        postfixLoop a
+        postfixLoopS steal a
 
 data IndexPart = PlainIdx Expr | SliceIdx (Maybe Expr) (Maybe Expr)
 
@@ -1831,7 +1887,10 @@ parseIndexContent = do
             else return (PlainIdx lo)
 
 postfixLoop :: Expr -> Parser Expr
-postfixLoop e = do
+postfixLoop = postfixLoopS True
+
+postfixLoopS :: Bool -> Expr -> Parser Expr
+postfixLoopS steal e = do
   t <- peekTok
   case tKind t of
     TPunct '['
@@ -1842,35 +1901,40 @@ postfixLoop e = do
           skipNL
           expectPunct ']'
           case midx of
-            PlainIdx idx -> postfixLoop (EIndex e idx)
-            SliceIdx mlo mhi -> postfixLoop (sliceCall e mlo mhi)
+            PlainIdx idx -> postfixLoopS steal (EIndex e idx)
+            SliceIdx mlo mhi -> postfixLoopS steal (sliceCall e mlo mhi)
     TPunct '('
       | not (tSpace t) -> do
           args <- parseParenArgs
-          postfixLoop (ECall e args)
+          postfixLoopS steal (ECall e args)
     TDot True -> do
       nextTok
       m <- parseMethodTail e
-      postfixLoopWithTrailingBlock m
-    TPunct '{' -> do
-      mb <- attempt parseBlockExpr
-      case mb of
-        Just b -> postfixLoop (ECall e [b])
-        Nothing -> return e
+      postfixLoopWithTrailingBlockS steal m
+    TPunct '{'
+      | steal -> do
+          bs <- getToks
+          case bs of
+            (Tok (TPunct '{') _ _ _ _ : Tok (TPunct '}') _ _ _ _ : _) -> return e
+            _ -> do
+              mb <- attempt parseBlockExpr
+              case mb of
+                Just b -> postfixLoopS steal (ECall e [b])
+                Nothing -> return e
     _ -> return e
 
-postfixLoopWithTrailingBlock :: Expr -> Parser Expr
-postfixLoopWithTrailingBlock e = do
+postfixLoopWithTrailingBlockS :: Bool -> Expr -> Parser Expr
+postfixLoopWithTrailingBlockS steal e = do
   t <- peekTok
   case tKind t of
     TPunct '{' -> do
       mb <- attempt parseBlockExpr
       case mb of
         Just b -> case e of
-                    EMethod recv name args -> postfixLoop (EMethod recv name (args ++ [b]))
-                    _ -> postfixLoop (ECall e [b])
-        Nothing -> postfixLoop e
-    _ -> postfixLoop e
+                    EMethod recv name args -> postfixLoopS steal (EMethod recv name (args ++ [b]))
+                    _ -> postfixLoopS steal (ECall e [b])
+        Nothing -> postfixLoopS steal e
+    _ -> postfixLoopS steal e
 
 parseMethodTail :: Expr -> Parser Expr
 parseMethodTail recv = do
@@ -2184,6 +2248,16 @@ parseCompGens = go []
 
 parseBraceAtom :: Parser Expr
 parseBraceAtom = do
+  toks <- getToks
+  case toks of
+    (Tok (TPunct '{') _ _ _ _ : Tok (TPunct '}') _ _ _ _ : _) -> do
+      _ <- nextTok
+      _ <- nextTok
+      return (EDict [])
+    _ -> parseBraceAtomGo
+
+parseBraceAtomGo :: Parser Expr
+parseBraceAtomGo = do
   isUpdate <- looksLikeRecordUpdate
   if isUpdate
     then parseRecordUpdate

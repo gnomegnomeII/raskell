@@ -1,0 +1,61 @@
+module Term
+
+# ANSI terminal control: colors, attributes, cursor movement, clearing.
+# Every function returns the escape string; compose or print directly.
+
+esc code = "\x1b[" ++ code
+
+reset = esc "0m"
+bold = esc "1m"
+dim = esc "2m"
+italic = esc "3m"
+underline = esc "4m"
+
+fgBlack c = esc "30m" ++ c ++ reset
+fgRed c = esc "31m" ++ c ++ reset
+fgGreen c = esc "32m" ++ c ++ reset
+fgYellow c = esc "33m" ++ c ++ reset
+fgBlue c = esc "34m" ++ c ++ reset
+fgMagenta c = esc "35m" ++ c ++ reset
+fgCyan c = esc "36m" ++ c ++ reset
+fgWhite c = esc "37m" ++ c ++ reset
+
+fg color c = esc ("38;5;" ++ to_s color ++ "m") ++ c ++ reset
+
+bgBlack c = esc "40m" ++ c ++ reset
+bgRed c = esc "41m" ++ c ++ reset
+bgGreen c = esc "42m" ++ c ++ reset
+bgYellow c = esc "43m" ++ c ++ reset
+bgBlue c = esc "44m" ++ c ++ reset
+bgMagenta c = esc "45m" ++ c ++ reset
+bgCyan c = esc "46m" ++ c ++ reset
+bgWhite c = esc "47m" ++ c ++ reset
+
+bg color c = esc ("48;5;" ++ to_s color ++ "m") ++ c ++ reset
+
+# 256-color bar: one column per palette block.
+colorBar width =
+  [ fg i " " | i <- 0..width - 1 ].join("")
+
+moveTo row col = esc (to_s row ++ ";" ++ to_s col ++ "H")
+
+moveUp n = esc (to_s n ++ "A")
+moveDown n = esc (to_s n ++ "B")
+moveRight n = esc (to_s n ++ "C")
+moveLeft n = esc (to_s n ++ "D")
+
+clearScreen = esc "2J"
+clearLine = esc "2K"
+clearToEnd = esc "0J"
+hideCursor = esc "?25l"
+showCursor = esc "?25h"
+
+# Render a horizontal gauge with a label, e.g. bar "disk" 7 10 20.
+bar label value maxVal width =
+  let filled = if maxVal <= 0 then 0 else value * width / maxVal
+      blocks = [ if i < filled then "#" else "-" | i <- 0..width - 1 ]
+  in fgGreen label ++ " [" ++ blocks.join("") ++ "]"
+
+# Print lines with line numbers, dim numbers, plain text.
+numbered lines =
+  [ fgCyan (padLeft 3 (to_s (i + 1))) ++ " " ++ l | [i, l] <- enumerate lines ]

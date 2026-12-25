@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <dlfcn.h>
+#include <dirent.h>
 #endif
 
 #ifdef RS_HAVE_OPENSSL
@@ -815,6 +816,16 @@ static RsValue rs_pow(RsValue a, RsValue b) {
   return rs_float(pow(rs_num_to_double(a, "**"), rs_num_to_double(b, "**")));
 }
 
+static void rs_flatten_into(RsList *out, RsValue v) {
+  v = rs_deref(v);
+  if (v.tag == RS_LIST) {
+    size_t k;
+    for (k = 0; k < v.list->len; k++) rs_flatten_into(out, v.list->items[k]);
+  } else {
+    rs_list_push(out, v);
+  }
+}
+
 static RsValue rs_concat(RsValue a, RsValue b) {
   a = rs_deref(a); b = rs_deref(b);
   if (a.tag == RS_INT && b.tag == RS_INT) {
@@ -1490,6 +1501,7 @@ static const char *rs_builtin_names[] = {
   "sort_by", "group_by", "chunk", "window", "uniq", "count", "zip_with", "flat_map",
   "partition", "read_file", "write_file", "append_file", "file_exists", "system", "capture",
   "+", "-", "*", "/", "%", "**", "++", "==", "!=", "<", ">", "<=", ">=",
+  "read_bytes", "write_bytes", "file_size", "file_delete", "dir_list", "io_read_byte", "io_write_byte", "ord", "chr",
   "region_new", "region_alloc", "region_free", "region_bytes",
   "strbuf_new", "strbuf_push", "strbuf_str", "strbuf_len",
   "arr_new", "arr_push", "arr_get", "arr_set", "arr_len", "arr_pop", "arr_to_list", "arr_from_list",
@@ -2532,15 +2544,8 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
   if (strcmp(name, "flatten") == 0) {
     RsValue v = rs_deref(rs_first_arg(nargs, args));
     RsList *out = rs_list_new();
-    size_t j;
     if (v.tag != RS_LIST) rs_throw("flatten expects a list");
-    for (j = 0; j < v.list->len; j++) {
-      RsValue x = rs_deref(v.list->items[j]);
-      if (x.tag == RS_LIST) {
-        size_t k;
-        for (k = 0; k < x.list->len; k++) rs_list_push(out, x.list->items[k]);
-      } else rs_list_push(out, x);
-    }
+    rs_flatten_into(out, v);
     return rs_list_val(out);
   }
   if (strcmp(name, "range_list") == 0) {
@@ -3241,7 +3246,52 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
           snprintf(cfmt, sizeof(cfmt), "%%%s%sll%c", flags, width, spec);
           wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, iv);
           ai++;
-        } else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G') {
+        } else if (spec == 'f' || spec == 'F') {
+          double dv = rs_to_double_value(rs_arg(nargs, args, ai));
+          int pnum = has_prec ? (nprec ? atoi(prec) : 0) : 6;
+          if (fabs(dv) >= 9.0e17 || pnum > 17) {
+            snprintf(cfmt, sizeof(cfmt), "%%%s%s.%s%c", flags, width, has_prec ? (nprec ? prec : "6") : "6", spec);
+            wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, dv);
+            buf_write(&b, tmp, wrote > sizeof(tmp) ? sizeof(tmp) : wrote);
+            ai++;
+            continue;
+          }
+          int64_t p10 = 1;
+          int pk;
+          int64_t r, ar, ip, fp;
+          char out[96];
+          int oi = 0;
+          for (pk = 0; pk < pnum && pk < 18; pk++) p10 *= 10;
+          r = (int64_t)nearbyint(dv * (double)p10);
+          ar = r < 0 ? -r : r;
+          ip = ar / p10;
+          fp = ar % p10;
+          if (r < 0 || (r == 0 && signbit(dv))) out[oi++] = '-';
+          {
+            char tmpn[32];
+            int tn = 0;
+            int64_t iv = ip;
+            if (iv == 0) tmpn[tn++] = '0';
+            while (iv > 0 && tn < 30) { tmpn[tn++] = (char)('0' + (int)(iv % 10)); iv /= 10; }
+            while (tn > 0) out[oi++] = tmpn[--tn];
+          }
+          if (pnum > 0) {
+            out[oi++] = '.';
+            {
+              char tmpf[40];
+              int tf = 0;
+              int64_t fv = fp;
+              if (fv == 0) tmpf[tf++] = '0';
+              while (fv > 0 && tf < 22) { tmpf[tf++] = (char)('0' + (int)(fv % 10)); fv /= 10; }
+              while (tf < pnum) { tmpf[tf++] = '0'; }
+              while (tf > 0) out[oi++] = tmpf[--tf];
+            }
+          }
+          out[oi] = 0;
+          buf_write(&b, out, (size_t)oi);
+          ai++;
+          continue;
+        } else if (spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G') {
           double dv = rs_to_double_value(rs_arg(nargs, args, ai));
           snprintf(cfmt, sizeof(cfmt), "%%%s%s.%s%c", flags, width, has_prec ? (nprec ? prec : "6") : "6", spec);
           wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, dv);
@@ -3356,6 +3406,99 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     RsBuf b;
     buf_init(&b);
 
+
+  if (strcmp(name, "read_bytes") == 0) {
+    RsValue path = rs_deref(rs_first_arg(nargs, args));
+    FILE *f = fopen(path.s, "rb");
+    RsList *out;
+    int ch;
+    if (!f) rs_throw("cannot read file");
+    out = rs_list_new();
+    while ((ch = fgetc(f)) != EOF) rs_list_push(out, rs_int(ch));
+    fclose(f);
+    return rs_list_val(out);
+  }
+  if (strcmp(name, "write_bytes") == 0) {
+    RsValue path = rs_deref(rs_arg(nargs, args, 0));
+    RsValue xs = rs_deref(rs_arg(nargs, args, 1));
+    FILE *f;
+    size_t k, wrote = 0;
+    if (xs.tag != RS_LIST) rs_throw("write_bytes expects a list of byte values");
+    f = fopen(path.s, "wb");
+    if (!f) rs_throw("cannot write file");
+    for (k = 0; k < xs.list->len; k++) {
+      RsValue v = rs_deref(xs.list->items[k]);
+      if (v.tag == RS_INT) {
+        fputc((int)(v.i & 255), f);
+        wrote++;
+      }
+    }
+    fclose(f);
+    return rs_int((int64_t)wrote);
+  }
+  if (strcmp(name, "file_size") == 0) {
+    RsValue path = rs_deref(rs_first_arg(nargs, args));
+    FILE *f = fopen(path.s, "rb");
+    long size;
+    if (!f) rs_throw("cannot open file");
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fclose(f);
+    return rs_int((int64_t)size);
+  }
+  if (strcmp(name, "file_delete") == 0) {
+    RsValue path = rs_deref(rs_first_arg(nargs, args));
+    if (remove(path.s) != 0) rs_throw("cannot delete file");
+    return rs_nil();
+  }
+  if (strcmp(name, "dir_list") == 0) {
+    RsValue path = rs_deref(rs_first_arg(nargs, args));
+    DIR *dir = opendir(path.s);
+    struct dirent *ent;
+    RsList *out = rs_list_new();
+    if (!dir) rs_throw("cannot open directory");
+    while ((ent = readdir(dir)) != NULL) {
+      if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+      rs_list_push(out, rs_str(ent->d_name));
+    }
+    closedir(dir);
+    {
+      size_t i, j;
+      for (i = 0; i + 1 < out->len; i++) {
+        for (j = 0; j + 1 < out->len - i; j++) {
+          if (rs_compare(out->items[j + 1], out->items[j]) < 0) {
+            RsValue tv = out->items[j];
+            out->items[j] = out->items[j + 1];
+            out->items[j + 1] = tv;
+          }
+        }
+      }
+    }
+    return rs_list_val(out);
+  }
+  if (strcmp(name, "io_read_byte") == 0) {
+    FILE *fh = rs_io_handles[rs_io_handle(rs_first_arg(nargs, args))];
+    int ch = fgetc(fh);
+    if (ch == EOF) return rs_nil();
+    return rs_int(ch);
+  }
+  if (strcmp(name, "io_write_byte") == 0) {
+    FILE *fh = rs_io_handles[rs_io_handle(rs_first_arg(nargs, args))];
+    int64_t v = rs_to_int64(rs_arg(nargs, args, 1));
+    fputc((int)(v & 255), fh);
+    return rs_int(1);
+  }
+  if (strcmp(name, "ord") == 0) {
+    RsValue v = rs_deref(rs_first_arg(nargs, args));
+    if (v.tag != RS_STR && v.tag != RS_SYM) rs_throw("ord expects a string");
+    if (v.slen == 0) rs_throw("ord expects a non-empty string");
+    return rs_int((int64_t)(unsigned char)v.s[0]);
+  }
+  if (strcmp(name, "chr") == 0) {
+    int64_t n = rs_to_int64(rs_first_arg(nargs, args));
+    char ch = (char)(n & 255);
+    return rs_strn(&ch, 1);
+  }
   if (strcmp(name, "region_new") == 0) {
     if (rs_region_count >= 1024) rs_throw("too many regions");
     rs_regions[rs_region_count] = rs_xmalloc(sizeof(RsRegion));
@@ -3970,6 +4113,24 @@ static RsValue rs_method(RsValue recv, const char *name, int nargs, RsValue *arg
     return rs_nil();
   }
   if (strcmp(name, "length") == 0 || strcmp(name, "size") == 0) return rs_int(rs_length(recv));
+  if (strcmp(name, "pad_left") == 0 || strcmp(name, "pad_right") == 0) {
+    int64_t n = rs_to_int64(rs_arg(nargs, args, 0));
+    char *sv = rs_to_cstr(recv, 0);
+    size_t slen = strlen(sv);
+    int64_t padn = n > (int64_t)slen ? n - (int64_t)slen : 0;
+    RsBuf b;
+    int64_t k;
+    buf_init(&b);
+    if (strcmp(name, "pad_left") == 0) {
+      for (k = 0; k < padn; k++) buf_putc(&b, ' ');
+      buf_write(&b, sv, slen);
+    } else {
+      buf_write(&b, sv, slen);
+      for (k = 0; k < padn; k++) buf_putc(&b, ' ');
+    }
+    free(sv);
+    return rs_strn(b.data ? b.data : "", b.len);
+  }
   if (strcmp(name, "include?") == 0 || strcmp(name, "contains") == 0 || strcmp(name, "contains?") == 0) {
     if (nargs != 1) rs_throw("include? expects one argument");
     if (recv.tag == RS_STR) {
@@ -4063,6 +4224,11 @@ static RsValue rs_method(RsValue recv, const char *name, int nargs, RsValue *arg
     if (id >= 0) {
       RsValue *combined = rs_xmalloc(sizeof(RsValue) * (size_t)(nargs + 1));
       int j;
+      if (rs_is_ho_partial_name(name)) {
+        for (j = 0; j < nargs; j++) combined[j] = args[j];
+        combined[nargs] = recv;
+        return rs_builtin_dispatch(id, nargs + 1, combined);
+      }
       combined[0] = recv;
       for (j = 0; j < nargs; j++) combined[j + 1] = args[j];
       return rs_builtin_dispatch(id, nargs + 1, combined);

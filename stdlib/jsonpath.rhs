@@ -1,0 +1,115 @@
+module JsonPath
+
+# JSON-path style queries for Raskell (tag: jp).
+#
+# JSON values are ordinary Raskell values: dicts (string keys, as produced
+# by stdlib/json), lists, strings, numbers, booleans and nil. A path is a
+# dot-separated string such as "a.b.0.c"; integer segments index into
+# lists, other segments look up dict keys. jpQuery additionally accepts a
+# leading "$" / "$." as in standard JSONPath.
+#
+# Missing paths yield nil (jpGet) or [] (jpCollect); jpSet/jpDelete rebuild
+# the value functionally -- nothing is mutated. Every top-level name is
+# prefixed with `jp`; all bodies are single-line expressions.
+
+# ---------------------------------------------------------------- paths
+
+# jpNormPath strips a leading "$." or "$" so "$.a.b" and "a.b" agree.
+jpNormPath p = if length p >= 2 && p.substring(0, 2) == "$." then p.substring(2) else if length p >= 1 && p.substring(0, 1) == "$" then p.substring(1) else p
+
+# jpSegments splits a normalized path; the empty path means "the root".
+jpSegments p = if p == "" then [] else p.split(".")
+
+# jpIsIndex: a segment is a list index when it is a non-empty run of digits.
+jpIsIndex s = length s > 0 && length [c | c <- s, c in "0123456789"] == length s
+
+jpIdx s = to_i s
+
+# ---------------------------------------------------------------- get
+
+# jpGetSeq walks the segments; any mismatch yields nil.
+jpGetSeq d [] = d
+
+jpGetSeq d [s, ...restSegs] = if type_of d == "Dict" && d.has_key?(s) then jpGetSeq d.get(s) restSegs else if type_of d == "List" && jpIsIndex s && jpIdx s < length d then jpGetSeq d[jpIdx s] restSegs else nil
+
+# jpGet data "a.b.0.c" fetches a nested value, nil when missing.
+jpGet data path = jpGetSeq data (jpSegments (jpNormPath path))
+
+# jpHas is true when the path resolves to a non-nil value.
+jpHas data path = jpGet data path != nil
+
+# jpQuery is jpGet with JSONPath sugar ("$.a.b").
+jpQuery data path = jpGet data path
+
+# ---------------------------------------------------------------- set
+
+# jpSetList rebuilds a list with the index slot replaced (or nil if the
+# index is out of range).
+jpSetList d s restSegs v = if jpIsIndex s && jpIdx s < length d then take (jpIdx s) d ++ [jpSetSeq d[jpIdx s] restSegs v] ++ drop (jpIdx s + 1) d else nil
+
+# jpSetDict upserts a key, creating intermediate dicts as needed.
+jpSetDict d s restSegs v = merge (if type_of d == "Dict" then d else dict_from []) (dict_from [[s, jpSetSeq (if type_of d == "Dict" then d.get(s) else nil) restSegs v]])
+
+jpSetSeq d [] v = v
+
+jpSetSeq d [s] v = if type_of d == "List" then (if jpIsIndex s && jpIdx s < length d then take (jpIdx s) d ++ [v] ++ drop (jpIdx s + 1) d else nil) else jpSetDict d s [] v
+
+jpSetSeq d [s, ...restSegs] v = if type_of d == "List" then jpSetList d s restSegs v else if type_of d == "Dict" || type_of d == "Nil" then jpSetDict d s restSegs v else nil
+
+# jpSet data "a.b" v returns a copy of data with the path set to v.
+jpSet data path v = jpSetSeq data (jpSegments (jpNormPath path)) v
+
+# ---------------------------------------------------------------- delete
+
+# jpKeyNe compares a dict key (possibly a symbol) against a string segment.
+jpKeyNe k s = to_s k != s
+
+# jpDelList removes an index slot (out-of-range leaves the list alone).
+jpDelList d s restSegs = if jpIsIndex s && jpIdx s < length d then take (jpIdx s) d ++ [jpDelSeq d[jpIdx s] restSegs] ++ drop (jpIdx s + 1) d else d
+
+# jpDelSeq rebuilds the value without the addressed leaf; a missing path
+# leaves the structure unchanged.
+jpDelSeq d [] = d
+
+jpDelSeq d [s] = if type_of d == "List" then (if jpIsIndex s && jpIdx s < length d then take (jpIdx s) d ++ drop (jpIdx s + 1) d else d) else if type_of d == "Dict" then dict_from [p | p <- d.to_a(), jpKeyNe p[0] s] else d
+
+jpDelSeq d [s, ...restSegs] = if type_of d == "List" then jpDelList d s restSegs else if type_of d == "Dict" && d.has_key?(s) then merge d (dict_from [[s, jpDelSeq d.get(s) restSegs]]) else d
+
+# jpDelete data "a.b" returns a copy of data without the addressed leaf.
+jpDelete data path = jpDelSeq data (jpSegments (jpNormPath path))
+
+# ---------------------------------------------------------------- collect
+
+# jpCollSeq gathers every value matching the segments. A "*" segment
+# matches all elements of a list or all values of a dict. Results are
+# merged with foldl/++ rather than flatten: the two engines' flatten
+# disagree on deeply nested input (VM flattens recursively, native one
+# level), so flatten is avoided wherever matches can be lists.
+jpCollSeq d [] = [d]
+
+jpCollSeq d [s, ...restSegs] = if s == "*" then (if type_of d == "List" then foldl { |acc, x| acc ++ jpCollSeq x restSegs } [] d else if type_of d == "Dict" then foldl { |acc, kv| acc ++ jpCollSeq kv[1] restSegs } [] d.to_a() else []) else if type_of d == "Dict" && d.has_key?(s) then jpCollSeq d.get(s) restSegs else if type_of d == "List" && jpIsIndex s && jpIdx s < length d then jpCollSeq d[jpIdx s] restSegs else []
+
+# jpCollect data "$.items.*.name" returns the list of all matches.
+jpCollect data path = jpCollSeq data (jpSegments (jpNormPath path))
+
+# ---------------------------------------------------------------- leaves
+
+# jpIsLeaf: scalars, and empty dicts/lists, are leaves.
+jpIsLeaf v = let t = type_of v in (t != "Dict" && t != "List") || ((t == "Dict" || t == "List") && length v == 0)
+
+# jpJoinKey appends a segment to a dotted path prefix.
+jpJoinKey pre k = if pre == "" then to_s k else pre ++ "." ++ to_s k
+
+# jpPathsGo enumerates leaf paths in document order.
+jpPathsGo pre v = if jpIsLeaf v then [pre] else if type_of v == "Dict" then flatten [jpPathsGo (jpJoinKey pre k) x | [k, x] <- v.to_a()] else if type_of v == "List" then flatten [jpPathsGo (jpJoinKey pre (to_s i)) x | [i, x] <- zip (0..length v - 1) v] else [pre]
+
+# jpPaths data lists every leaf path, e.g. "a.b", "items.0.name".
+jpPaths data = jpPathsGo "" data
+
+# jpLeavesGo enumerates leaf values in document order (foldl/++ instead of
+# flatten: an empty-list leaf must not be swallowed, and the engines'
+# flatten disagree on nested input).
+jpLeavesGo v = if jpIsLeaf v then [v] else if type_of v == "Dict" then foldl { |acc, kv| acc ++ jpLeavesGo kv[1] } [] v.to_a() else if type_of v == "List" then foldl { |acc, x| acc ++ jpLeavesGo x } [] v else []
+
+# jpLeaves data lists every leaf value, in the same order as jpPaths.
+jpLeaves data = jpLeavesGo data

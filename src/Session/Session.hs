@@ -9,13 +9,18 @@ import VM.VM as VM
 import Stdlib.Stdlib
 import HIR.HIR ()
 import Control.Exception (catch, finally, ErrorCall (..))
+import Control.Monad (when, unless)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Char (chr, isSpace)
+import Data.List (intercalate)
+import System.Exit (exitWith, ExitCode (..))
 import Data.Array (array, elems)
 import Data.Array.IO (IOArray, newListArray, readArray, writeArray)
 import qualified Data.Map as Map
 import Data.Map (Map)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (exitFailure)
-import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
+import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout, hFlush, hGetLine, stdin)
 import qualified Data.ByteString as BS
 
 data Session = Session
@@ -132,6 +137,68 @@ runProgramWithArgs src args = do
 
 runProgram :: String -> IO ()
 runProgram src = runProgramWithArgs src []
+
+-- Interactive function-level debugger: `--trace` logs every call;
+-- names in `breaks` pause execution at function entry.
+runProgramDebug :: String -> [String] -> Bool -> [String] -> IO ()
+runProgramDebug src args trace breaks = do
+  hSetBuffering stdout LineBuffering
+  sess0 <- emptySession
+  sess <- loadPrelude sess0
+  case compileSource sess src of
+    Left e -> do
+      putErr ("error: " ++ e)
+      exitFailure
+    Right (cr, _) -> executeCompiledDebug sess cr args trace breaks
+
+executeCompiledDebug :: Session -> CompResult -> [String] -> Bool -> [String] -> IO ()
+executeCompiledDebug sess cr args trace breaks = do
+  let codesMap = Map.union (crCodes cr) (sessCodes sess)
+      codesList = [ (i, codesMap Map.! i) | i <- [0 .. crNextCode cr - 1] ]
+      codesArr = array (0, max (-1) (crNextCode cr - 1)) codesList
+      neededGlobals = max (crNextGlobal cr) (sessNextGlobal sess)
+  (globalsArr, _) <- resizedGlobals sess neededGlobals
+  case Map.lookup "$args" (crGlobals cr) of
+    Just gi -> writeArray globalsArr gi (VList (map VStr args))
+    Nothing -> return ()
+  envList <- getEnvironment
+  case Map.lookup "$ENV" (crGlobals cr) of
+    Just gi -> writeArray globalsArr gi (VDict [(VStr k, VStr v) | (k, v) <- envList])
+    Nothing -> return ()
+  st <- VM.newVMState globalsArr neededGlobals codesArr
+  counter <- newIORef (0 :: Int)
+  active <- newIORef True
+  writeIORef (VM.vmDebug st) (Just (debugHook counter active))
+  result <- VM.execTop st (crMain cr) `finally` VM.flushOut st
+  _ <- return result
+  return ()
+  where
+    debugHook counter active name as = do
+      on <- readIORef active
+      unless (not on) $ do
+        when trace $ do
+          n <- readIORef counter
+          writeIORef counter (n + 1)
+          putStrLn ("  " ++ show n ++ ". " ++ name ++ "(" ++ intercalate ", " (map showValShort as) ++ ")")
+        when (name `elem` breaks) $ do
+          putStrLn ("[break] " ++ name ++ "(" ++ intercalate ", " (map showValShort as) ++ ")")
+          putStr "[debug] Enter=continue  q=abort  b=breakpoints-off> "
+          hFlush stdout
+          line <- getLine
+          case trimStr line of
+            "q" -> putErr "debugger: aborted" >> exitWith (ExitFailure 130)
+            "b" -> writeIORef active False
+            _ -> return ()
+    showValShort v = case v of
+      VInt n -> show n
+      VFloat d -> show d
+      VStr str -> let q = chr 34 in [q] ++ take 24 str ++ (if length str > 24 then [q, chr 46, chr 46, chr 46] else [q]) ++ ""
+      VBool b -> if b then "true" else "false"
+      VNil -> "nil"
+      VList xs -> "[" ++ show (length xs) ++ " items]"
+      VDict kvs -> "{" ++ show (length kvs) ++ " entries}"
+      _ -> "<fn>"
+    trimStr = dropWhile isSpace . reverse . dropWhile isSpace . reverse
 
 putErr :: String -> IO ()
 putErr s = BS.putStr (BS.pack (map (fromIntegral . fromEnum) (s ++ "\n")))

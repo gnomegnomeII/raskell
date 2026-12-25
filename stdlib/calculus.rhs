@@ -1,0 +1,151 @@
+module Calculus
+
+# ---------------------------------------------------------------------------
+# Numerical calculus for Raskell: derivatives, quadrature, root finding,
+# ODE integration, interpolation and series summation.
+#
+# Everything is plain double arithmetic in a fixed evaluation order, so
+# the same program produces bit-identical results on every engine.
+# Quadrature routines take the number of intervals as an argument; odd
+# interval counts are rounded up where the rule requires it (Simpson).
+#
+# Root finders and fixed-point iteration are bounded by an explicit
+# iteration count (recursion depth stays far below the ~1500 limit);
+# ODE integrators fold over the step range instead of recursing.
+# ---------------------------------------------------------------------------
+
+# ---- derivatives (finite differences) ----
+
+# Central difference with h = 1e-5: error O(h^2 * f'''/6).
+calDerivative f x = (f (x + 1e-5) - f (x - 1e-5)) / 2e-5
+
+# Second derivative via the three-point stencil with h = 1e-3.
+calSecondDeriv f x = (f (x + 0.001) - 2.0 * f x + f (x - 0.001)) / 0.000001
+
+# ---- quadrature ----
+
+# Trapezoid rule with n intervals.
+calTrapezoid f a b n = let h = (b - a) / to_f n in h * (f a / 2.0 + f b / 2.0 + sum [f (a + to_f i * h) | i <- 1..n - 1])
+
+# Simpson weight for node i of nn intervals (nn must be even).
+calWt nn i = if i == 0 || i == nn then 1.0 else if i % 2 == 0 then 2.0 else 4.0
+
+# Simpson's rule; an odd n is rounded up to the next even count.
+calSimpson f a b n = let nn = if n % 2 == 0 then n else n + 1; h = (b - a) / to_f nn in sum [calWt nn i * f (a + to_f i * h) | i <- 0..nn] * h / 3.0
+
+# Midpoint rule with n intervals.
+calMidpoint f a b n = let h = (b - a) / to_f n in sum [f (a + (to_f i + 0.5) * h) | i <- 0..n - 1] * h
+
+# 2^i as an Int (own helper, no exponentiation builtin).
+calPow2 i = if i <= 0 then 1 else calPow2 (i - 1) * 2
+
+# One Richardson extrapolation step: (4^j * e_j - e'_j) / (4^j - 1).
+calRombergStep j lastE prevE = let p = calPow2 j; p2 = p * p in (to_f p2 * lastE - prevE) / (to_f p2 - 1.0)
+
+# Row i of the Romberg table from the previous row (trapezoid column
+# first, then extrapolated columns left to right).
+calRombergNextRow f a b rows i = let prev = last rows; r0 = calTrapezoid f a b (calPow2 i) in foldl(\row j -> row ++ [calRombergStep j (last row) prev[j - 1]], [r0], [1..i])
+
+# Romberg integration: builds the triangular table up to `depth` and
+# returns the bottom-right (most extrapolated) estimate.
+calRomberg f a b depth = last (last (foldl(\rows i -> rows ++ [calRombergNextRow f a b rows i], [[calTrapezoid f a b 1]], [1..depth])))
+
+# Arc length of y = f(x) over [a, b] via Simpson on sqrt(1 + f'^2).
+calArcLength f a b n = calSimpson (\x -> sqrt (1.0 + calDerivative f x * calDerivative f x)) a b n
+
+# Double integral of f(x, y) over [xa, xb] x [ya, yb] by iterated
+# Simpson (n along x, m along y).
+calIntegral2D f xa xb ya yb n m = calSimpson (\y -> calSimpson (\x -> f x y) xa xb n) ya yb m
+
+# Richardson-improved Simpson: S(2n) plus the (S(2n) - S(n))/15
+# extrapolation term (error drops from O(h^4) to O(h^6)).
+calSimpsonRich f a b n = let sn = calSimpson f a b n; s2n = calSimpson f a b (2 * n) in s2n + (s2n - sn) / 15.0
+
+# ---- root finding ----
+
+# Newton–Raphson: x <- x - f(x)/f'(x), stopped after `iters` steps or
+# when the derivative vanishes (the current iterate is returned then).
+calNewtonGo f df x k = if k == 0 then x else let d = df x in if d == 0.0 then x else calNewtonGo f df (x - f x / d) (k - 1)
+
+calNewton f df x0 iters = calNewtonGo f df x0 iters
+
+# Bisection on [a, b] assuming f(a) and f(b) bracket a root; returns the
+# midpoint after `iters` halvings.
+calBisGo f a b k = if k == 0 then (a + b) / 2.0 else let m = (a + b) / 2.0 in if f a * f m <= 0.0 then calBisGo f a m (k - 1) else calBisGo f m b (k - 1)
+
+calBisection f a b iters = calBisGo f a b iters
+
+# Secant line iteration from two starting points.
+calSecGo f x0 x1 k = if k == 0 then x1 else let f0 = f x0; f1 = f x1 in if f1 == f0 then x1 else calSecGo f x1 (x1 - f1 * (x1 - x0) / (f1 - f0)) (k - 1)
+
+calSecant f x0 x1 iters = calSecGo f x0 x1 iters
+
+# Fixed-point iteration x <- g(x), `iters` applications.
+calFixedPoint g x0 iters = foldl(\x i -> g x, x0, [1..iters])
+
+# ---- ODE integration for dy/dx = f(x, y) ----
+
+# One explicit RK4 step carried in the state list [x, y].
+calRK4Step f s h = let x = s[0]; y = s[1]; k1 = f x y; k2 = f (x + h / 2.0) (y + h / 2.0 * k1); k3 = f (x + h / 2.0) (y + h / 2.0 * k2); k4 = f (x + h) (y + h * k3) in [x + h, y + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)]
+
+# Runge–Kutta 4th order: returns y after `steps` steps of size h.
+calRK4 f x0 y0 h steps = (foldl(\s i -> calRK4Step f s h, [x0, y0], [1..steps]))[1]
+
+# Explicit Euler: returns y after `steps` steps of size h.
+calEuler f x0 y0 h steps = (foldl(\s i -> [s[0] + h, s[1] + h * f s[0] s[1]], [x0, y0], [1..steps]))[1]
+
+# ---- interpolation ----
+
+# Lagrange basis numerator: product of (x - xj) over j != i.
+calLagNum points i x = foldl(\acc j -> if j == i then acc else acc * (x - points[j][0]), 1.0, [0..length points - 1])
+
+# Lagrange basis denominator: product of (xi - xj) over j != i.
+calLagDen points i = foldl(\acc j -> if j == i then acc else acc * (points[i][0] - points[j][0]), 1.0, [0..length points - 1])
+
+# Lagrange interpolation through points = [[x0, y0], [x1, y1], ...]
+# evaluated at x (points must have distinct, increasing x values).
+calLagrangeInterp points x = sum [points[i][1] * calLagNum points i x / calLagDen points i | i <- 0..length points - 1]
+
+# Linear interpolation between a and b at parameter t.
+calLerp a b t = a + (b - a) * t
+
+# Index of the segment containing x (clamped to the last segment).
+calFindSeg points x i = if i >= length points - 2 then length points - 2 else if x < points[i + 1][0] then i else calFindSeg points x (i + 1)
+
+# Piecewise-linear evaluation through points (knots with increasing x).
+calSplineEval points x = let i = calFindSeg points x 0; p = points[i]; q = points[i + 1] in if q[0] == p[0] then p[1] else calLerp p[1] q[1] (x - p[0]) / (q[0] - p[0])
+
+# ---- series ----
+
+# Sum of the first n terms of the sequence f(0), f(1), ..., f(n-1).
+calSumSeries f n = sum [f i | i <- 0..n - 1]
+
+# Sum terms f(0), f(1), ... until |term| < tol or maxN terms are done
+# (assumes terms decrease in magnitude towards zero).
+calSumTolGo f i tol remaining acc = if remaining <= 0 then acc else let t = f i in if t < tol && t > 0.0 - tol then acc else calSumTolGo f (i + 1) tol (remaining - 1) (acc + t)
+
+calSumSeriesTol f tol maxN = calSumTolGo f 0 tol maxN 0.0
+
+# ---- Simpson's 3/8 rule and damped iteration ----
+
+# Weight for node i of nn intervals (nn a multiple of 3):
+# 1 at the ends, 2 at interior multiples of 3, 3 elsewhere.
+calWt38 nn i = if i == 0 || i == nn then 1.0 else if i % 3 == 0 then 2.0 else 3.0
+
+# Simpson's 3/8 rule; an n that is not a multiple of 3 is rounded up.
+calSimpson38 f a b n = let nn = if n % 3 == 0 then n else n + (3 - n % 3); h = (b - a) / to_f nn in sum [calWt38 nn i * f (a + to_f i * h) | i <- 0..nn] * 3.0 * h / 8.0
+
+# Damped fixed-point iteration: x <- x + w * (g(x) - x).
+calFixedPointDamped g x0 iters w = foldl(\x i -> x + w * (g x - x), x0, [1..iters])
+
+# ---- state trajectories (handy for plotting) ----
+
+# All RK4 states [[x0, y0], [x1, y1], ..., [xN, yN]] (N = steps + 1).
+calRK4TrajGo f tr h steps = if steps == 0 then tr else calRK4TrajGo f (tr ++ [calRK4Step f (last tr) h]) h (steps - 1)
+
+calRK4Trajectory f x0 y0 h steps = calRK4TrajGo f [[x0, y0]] h steps
+
+# All Euler states, same shape as calRK4Trajectory.
+calEulerTrajGo f tr h steps = if steps == 0 then tr else calEulerTrajGo f (tr ++ [[(last tr)[0] + h, (last tr)[1] + h * f (last tr)[0] (last tr)[1]]]) h (steps - 1)
+
+calEulerTrajectory f x0 y0 h steps = calEulerTrajGo f [[x0, y0]] h steps

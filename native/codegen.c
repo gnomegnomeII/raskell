@@ -538,7 +538,8 @@ static const char *builtin_names_table[] = {
   "io_open", "io_read", "io_write", "io_close", "io_eof", "io_seek", "io_flush",
   "ffi_lib", "ffi_sym", "ffi_call", "ffi_close",
   "mem_stats", "set_alloc_hook",
-  "&", "^", ">>", "bnot", "items", "slice", "sprintf", "int_of_base", "to_s_base", NULL
+  "&", "^", ">>", "bnot", "items", "slice", "sprintf", "int_of_base", "to_s_base",
+  "read_bytes", "write_bytes", "file_size", "file_delete", "dir_list", "io_read_byte", "io_write_byte", "ord", "chr", NULL
 };
 
 static int is_builtin_name(const char *name) {
@@ -1886,6 +1887,7 @@ typedef struct {
   int cap;
   int is_func;
   int fn_id;
+  int unit;
 } TopGroup;
 
 char *generate_c(Program *program) {
@@ -1913,7 +1915,7 @@ char *generate_c(Program *program) {
       int k;
       if (!bind_is_function(b)) ensure_global(b->name);
       for (j = 0; j < ngroups; j++) {
-        if (strcmp(groups[j].name, b->name) == 0) { g = &groups[j]; break; }
+        if (strcmp(groups[j].name, b->name) == 0 && groups[j].unit == decl->unit) { g = &groups[j]; break; }
       }
       if (!g) {
         groups = grealloc(groups, sizeof(TopGroup) * (ngroups + 1));
@@ -1921,6 +1923,7 @@ char *generate_c(Program *program) {
         memset(g, 0, sizeof(*g));
         g->name = gstrdup(b->name);
         g->fn_id = -1;
+        g->unit = decl->unit;
       }
       for (k = 0; k < b->nclauses; k++) {
         if (g->nclauses >= g->cap) {
@@ -1936,6 +1939,12 @@ char *generate_c(Program *program) {
   }
   for (i = 0; i < ngroups; i++) {
     TopGroup *g = &groups[i];
+    int overridden = 0;
+    int q;
+    for (q = 0; q < ngroups; q++) {
+      if (q != i && strcmp(groups[q].name, g->name) == 0 && groups[q].unit > g->unit) { overridden = 1; break; }
+    }
+    if (overridden) continue;
     if (g->nclauses > 1) g->is_func = 1;
     if (g->is_func) {
       Bind tmp;

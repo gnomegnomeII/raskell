@@ -1,0 +1,140 @@
+module Encoding
+
+# Encoding package for Raskell (tag: enc).
+#
+# URL percent-encoding/decoding, HTML entity escaping, RFC 4648 base32,
+# ROT13/Caesar, a XOR stream cipher, Morse code and run-length encoding.
+# Every top-level name is prefixed with `enc`. All bodies are single-line
+# expressions; per-character work uses foldl over character lists (no deep
+# recursion). Note: the native parser rejects nested `let ... in` and
+# newline escapes in non-final argument position, so helpers are used
+# instead of nested lets throughout.
+
+# ---------------------------------------------------------------- constants
+
+encAlphaLower = "abcdefghijklmnopqrstuvwxyz"
+encAlphaUpper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+encB32Alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+encHexChars = "0123456789abcdefABCDEF"
+encUrlSafe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~"
+
+encChars s = [c | c <- s]
+
+# ---------------------------------------------------------------- URL
+
+# encIsSafeUrl: unreserved characters per RFC 3986 (alnum + - _ . ~).
+encIsSafeUrl c = c in encUrlSafe
+
+# encPctChar percent-encodes one character as %XX (uppercase hex).
+encPctChar c = "%" ++ upcase (sprintf "%02x" (ord c))
+
+# encUrlEncode percent-encodes everything outside the unreserved set.
+# Round-trips with encUrlDecode (which decodes %XX only; '+' is literal).
+encUrlEncode s = join "" [if encIsSafeUrl c then c else encPctChar c | c <- encChars s]
+
+encHexVal c = if c in "0123456789" then ord c - ord "0" else if c in "abcdef" then ord c - ord "a" + 10 else if c in "ABCDEF" then ord c - ord "A" + 10 else 0
+
+encIsHex2 p = length p >= 2 && p[0] in encHexChars && p[1] in encHexChars
+
+# encDecodeRest walks the pieces produced by splitting on '%'. A piece is
+# "%XX"-decoded from its first two characters; any remaining characters of
+# the piece are kept verbatim.
+encDecodeRest ps = if length ps == 0 then "" else let p = head ps; morePs = tail ps in if encIsHex2 p then chr (encHexVal p[0] * 16 + encHexVal p[1]) ++ p.substring(2) ++ encDecodeRest morePs else "%" ++ p ++ encDecodeRest morePs
+
+# encUrlDecode turns %XX back into characters; a '%' not followed by two
+# hex digits is kept verbatim.
+encUrlDecode s = let parts = s.split("%") in if length parts == 0 then "" else head parts ++ encDecodeRest (tail parts)
+
+# ---------------------------------------------------------------- HTML
+
+# encHtmlEscape escapes the five XML/HTML special characters (& first, so
+# the entities produced later are not re-escaped).
+encHtmlEscape s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+
+# encHtmlUnescape reverses encHtmlEscape; &amp; is unescaped last so that
+# e.g. "&amp;lt;" does not collapse all the way to "<".
+encHtmlUnescape s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+
+# ---------------------------------------------------------------- base32
+
+# encB32Val packs a 1..5 character chunk into an integer (big-endian).
+encB32Val ch = foldl { |a, c| a * 256 + ord c } 0 ch
+
+# encB32Chunk encodes one 5-byte group as eight base32 characters, then
+# trims to the RFC 4648 padding rule for the group's true size. Short
+# chunks are left-shifted with zero bits (no padding character needed).
+encB32Chunk ch = let v = encB32Val ch * (256 ** (5 - length ch)); body = join "" [encB32Alpha[((v >> (35 - 5 * i)) & 31)] | i <- 0..7]; r = length ch % 5; pad = if r == 0 then 0 else if r == 1 then 6 else if r == 2 then 4 else if r == 3 then 3 else 1 in if pad == 0 then body else body.substring(0, 8 - pad) ++ "=" * pad
+
+# encBase32 encodes a string per RFC 4648 (A-Z2-7 with '=' padding).
+# Known vectors: "f" -> MY======, "foo" -> MZXW6===, "foobar" ->
+# MZXW6YTBOI======.
+encBase32 s = if length s == 0 then "" else let cs = encChars s; idxs = [i | i <- 0..length cs - 1, i % 5 == 0]; chunks = [take 5 (drop i cs) | i <- idxs] in join "" [encB32Chunk ch | ch <- chunks]
+
+# ---------------------------------------------------------------- caesar / rot13
+
+encCaesarShift li k upper = let nc = encAlphaLower[((li + k) % 26)] in if upper then upcase nc else nc
+
+encCaesarChar c k = let li = encAlphaLower.index_of(downcase c) in if li < 0 then c else encCaesarShift li k (c in encAlphaUpper)
+
+encCaesar s k = join "" [encCaesarChar c k | c <- encChars s]
+
+encRot13 s = encCaesar s 13
+
+# ---------------------------------------------------------------- XOR
+
+# encXorCipher XORs every character code with the (cycling) key codes.
+# The result is generally not printable; encode it (e.g. with hex via
+# sprintf) before displaying, and apply it twice with the same key to
+# decrypt. Caveat: a cipher byte of 0 (a character XORed with itself)
+# would embed a NUL, which truncates strings on the native runtime --
+# pick key/plaintext pairs without matching codes when output must
+# survive the native engine.
+encXorCipher s key = if length key == 0 then s else encXorGo s (length key) key
+
+encXorGo s kl key = let cs = encChars s; idxs = zip (0..length cs - 1) cs in join "" [chr (ord c ^ ord (key[i % kl])) | [i, c] <- idxs]
+
+# ---------------------------------------------------------------- morse
+
+encMorseLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+encMorseCodeStr = ".- -... -.-. -.. . ..-. --. .... .. .--- -.- .-.. -- -. --- .--. --.- .-. ... - ..- ...- .-- -..- -.-- --.."
+encMorseDigits = "0123456789"
+encMorseDigitCodes = "----- .---- ..--- ...-- ....- ..... -.... --... ---.. ----."
+
+# encMorseCode maps one character to its Morse token, or nil for anything
+# outside A-Z / 0-9 (case-insensitive).
+encMorseCode c = let u = upcase c; li = encMorseLetters.index_of(u) in if li >= 0 then encMorseTable li encMorseCodeStr else encMorseDigit u
+
+encMorseDigit u = let di = encMorseDigits.index_of(u) in if di >= 0 then encMorseTable di encMorseDigitCodes else nil
+
+encMorseTable i codes = let cs = codes.split(" ") in cs[i]
+
+# encMorseEncode joins tokens with spaces; a space character becomes the
+# word separator "/" and unknown characters are skipped. "SOS" encodes to
+# "... --- ...".
+encMorseEncode s = let cs = encChars s; toks = [if c == " " then "/" else encMorseCode c | c <- cs, c == " " || encMorseCode c != nil] in join " " toks
+
+# ---------------------------------------------------------------- run length
+
+# encRleFlush1 emits the pending run <count><char>, skipping the empty
+# initial state (curChar == "").
+encRleFlush1 out cc num = if cc == "" then out else [to_s num ++ cc] ++ out
+
+# encRleStep accumulates runs; state is [outRev, curChar, curCount].
+encRleStep st c = let out = st[0]; cc = st[1]; n = st[2] in if c == cc then [out, cc, n + 1] else [encRleFlush1 out cc n, c, 1]
+
+# encRunLengthEncode encodes runs as <count><char>, e.g. "aaab" -> "3a1b".
+# Every run is emitted, including length-1 runs, which keeps the format
+# unambiguous for encRunLengthDecode. Runs accumulate reversed in the fold
+# state, so the final run is flushed (prepended) before the reverse.
+encRunLengthEncode s = if length s == 0 then "" else encRleGo s
+
+encRleGo s = let r = foldl { |st, c| encRleStep st c } [[], "", 0] [c | c <- s] in join "" (reverse (encRleFlush1 r[0] r[1] r[2]))
+
+# encRleStepD parses the <count><char> format: digits accumulate, and a
+# non-digit character completes a run repeated by the accumulated count.
+# State is [outRev, digits].
+encRleStepD st c = let out = st[0]; num = st[1] in if c in "0123456789" then [out, num ++ c] else [if num == "" then out else [c * to_i num] ++ out, ""]
+
+# encRunLengthDecode is the exact inverse of encRunLengthEncode for
+# well-formed input (digits always precede the character they count).
+encRunLengthDecode s = if length s == 0 then "" else let r = foldl { |st, c| encRleStepD st c } [[], ""] [c | c <- s] in join "" (reverse r[0])

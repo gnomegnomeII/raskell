@@ -69,8 +69,16 @@ end
   encoding/decoding.
 - A type/effect checker with did-you-mean errors, and a lint pass that
   warns about non-exhaustive matches.
-- A standard prelude of ~55 functions, plus stdlib packages: `json`,
-  `strutil`, `list`, `math`, `matrix`, `stats`, `ai`, and `quantum`.
+- A standard prelude of ~86 functions, plus 35 stdlib packages: `ai`,
+  `binary`, `json`, `list`, `math`, `matrix`, `matrix2`, `quantum`,
+  `random`, `stats`, `stats2`, `strutil`, `term`, `struct`, `sortlib`,
+  `ml`, `graph`, `text`, `encoding`, `jsonpath`, `csv`, `ini`, `templ`,
+  `diff`, `datetime`, `geometry`, `units`, `ledger`, `compress`,
+  `bigint`, `rational`, `complex2`, `calculus`, `path`, `validate`,
+  `maybe` - all documented in [docs/STDLIB.md](docs/STDLIB.md).
+- iIde, a terminal IDE linking the real compiler and VM: editing with
+  syntax highlighting, diagnostics, build/run, and a function-level
+  debugger ([docs/IIDE.md](docs/IIDE.md)).
 - Sockets and TLS over OpenSSL, SHA-256, random bytes, Base64, SQLite.
 - Threads (`spawn`/`await`), channels, value marshalling, and a distributed
   eval node (`raskell serve` / `remote_eval`).

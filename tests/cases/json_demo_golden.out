@@ -1,0 +1,4 @@
+{"name"=>"raskell", "version"=>1, "tags"=>["fast", "strict"], "ok"=>true}
+raskell
+["fast", "strict"]
+{"name":"raskell","version":1,"tags":["fast","strict"],"ok":true}

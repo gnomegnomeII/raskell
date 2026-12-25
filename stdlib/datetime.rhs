@@ -1,0 +1,545 @@
+module Datetime
+
+# A calendar toolkit for the Raskell standard library.
+#
+# Dates are represented as three-element lists [y, m, d] with a proleptic
+# Gregorian calendar: years extend backwards indefinitely, leap years follow
+# the modern rule (divisible by 4, except centuries except millennia), and
+# there is no calendar switch-over or timezone anywhere in this module.
+#
+# Every top-level name is prefixed with `dt` to avoid collisions with the
+# prelude and builtins. All bodies are single-line expressions so the module
+# parses identically under the GHC VM and the C compiler.
+
+# ---------------------------------------------------------------------------
+# Leap years and month lengths
+# ---------------------------------------------------------------------------
+
+# dtLeap y is true when the proleptic Gregorian year y is a leap year.
+dtLeap y = if y % 400 == 0 then true else if y % 100 == 0 then false else y % 4 == 0
+
+# Lengths of the twelve months in a common year, indexed from January.
+dtMonthLens = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+# dtDaysInMonth y m is the number of days in month m (1-12) of year y.
+dtDaysInMonth y m = if m == 2 then (if dtLeap y then 29 else 28) else dtMonthLens[m - 1]
+
+# dtDaysInYear y is 366 for leap years and 365 otherwise.
+dtDaysInYear y = if dtLeap y then 366 else 365
+
+# dtValid y m d is true when [y, m, d] is a real calendar date.
+dtValid y m d = if m >= 1 then (if m <= 12 then (if d >= 1 then d <= dtDaysInMonth y m else false) else false) else false
+
+# dtValidDate date checks a [y, m, d] list.
+dtValidDate date = dtValid date[0] date[1] date[2]
+
+# ---------------------------------------------------------------------------
+# Day numbering: days since 0001-01-01 (that date is day 0)
+# ---------------------------------------------------------------------------
+
+# dtYearsBefore y counts the days in the whole years 1 .. y-1.
+# It uses the standard leap-cycle formula with floor division; the result is
+# non-negative for every y >= 1.
+dtYearsBefore y = 365 * (y - 1) + (y - 1) / 4 - (y - 1) / 100 + (y - 1) / 400
+
+# dtMonthsBefore y m counts the days in the months of year y that precede
+# month m (so dtMonthsBefore y 1 == 0).
+dtMonthsBefore y m = sum [dtDaysInMonth y mm | mm <- 1..m - 1]
+
+# dtToDays y m d converts a calendar date to a day number: the count of
+# days elapsed since 0001-01-01, which is day 0.
+dtToDays y m d = dtYearsBefore y + dtMonthsBefore y m + d - 1
+
+# dtToDaysDate converts a [y, m, d] list to a day number.
+dtToDaysDate date = dtToDays date[0] date[1] date[2]
+
+# dtYearFromDays finds the year containing day number n. It starts from a
+# close estimate and walks forwards or backwards until the year boundaries
+# bracket n. Recursion depth stays tiny for any practical date range.
+dtYearFromDays n y = if dtYearsBefore (y + 1) <= n then dtYearFromDays n (y + 1) else if dtYearsBefore y > n then dtYearFromDays n (y - 1) else y
+
+# dtMonthFromDays finds the month holding day-offset r inside a year,
+# where r counts days from January 1st (r == 0).
+dtMonthFromDays y r = dtMonthFromDaysGo y r 1
+
+# dtMonthFromDaysGo peels whole months off the offset until the remainder
+# fits inside the current month.
+dtMonthFromDaysGo y r m = if m >= 12 then 12 else (if r >= dtDaysInMonth y m then dtMonthFromDaysGo y (r - dtDaysInMonth y m) (m + 1) else m)
+
+# dtFromDays is the inverse of dtToDays: it rebuilds the [y, m, d] date for
+# a day number. The initial year estimate uses the mean Gregorian year
+# length; the adjustment loop corrects any float rounding.
+dtFromDays n = let y = dtYearFromDays n (1 + floor (to_f n / 365.2425)), r = n - dtYearsBefore y, m = dtMonthFromDays y r in [y, m, r - dtMonthsBefore y m + 1]
+
+# ---------------------------------------------------------------------------
+# Arithmetic on dates
+# ---------------------------------------------------------------------------
+
+# dtAddDays shifts a date by n days (n may be negative).
+dtAddDays date n = dtFromDays (dtToDaysDate date + n)
+
+# dtDiffDays b - a in days: positive when b is after a.
+dtDiffDays a b = dtToDaysDate b - dtToDaysDate a
+
+# dtAddMonths shifts a date by n months, clamping the day to the end of the
+# target month (so 2024-01-31 + 1 month is 2024-02-29).
+dtAddMonths date n = let total = date[0] * 12 + date[1] - 1 + n, y = total / 12, m = total % 12 + 1 in [y, m, min2 date[2] (dtDaysInMonth y m)]
+
+# dtAddYears shifts a date by n whole years, clamping Feb 29 to Feb 28 in
+# common years.
+dtAddYears date n = let y = date[0] + n in [y, date[1], min2 date[2] (dtDaysInMonth y date[1])]
+
+# dtEndOfMonth returns the [y, m, d] of the last day of month m in year y.
+dtEndOfMonth y m = [y, m, dtDaysInMonth y m]
+
+# dtStartOfMonth returns the first day of the month.
+dtStartOfMonth y m = [y, m, 1]
+
+# dtStartOfYear returns January 1st of year y.
+dtStartOfYear y = [y, 1, 1]
+
+# dtEndOfYear returns December 31st of year y.
+dtEndOfYear y = [y, 12, 31]
+
+# dtDayOfYear is the 1-based day index inside its year.
+dtDayOfYear y m d = dtMonthsBefore y m + d
+
+# dtQuarter maps a month to its fiscal quarter (1..4).
+dtQuarter y m = (m - 1) / 3 + 1
+
+# dtQuarterOf maps a date to its fiscal quarter.
+dtQuarterOf date = (date[1] - 1) / 3 + 1
+
+# ---------------------------------------------------------------------------
+# Weekdays
+# ---------------------------------------------------------------------------
+
+# dtWeekday returns 0 for Sunday through 6 for Saturday. Day 0 of the
+# numbering (0001-01-01) was a Monday, hence the + 1 shift.
+dtWeekday y m d = (dtToDays y m d + 1) % 7
+
+# dtWeekdayOfDate extracts the weekday index from a [y, m, d] date.
+dtWeekdayOfDate date = dtWeekday date[0] date[1] date[2]
+
+dtWeekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+# dtWeekdayName maps a weekday index (0-6) to its English name.
+dtWeekdayName w = dtWeekdayNames[w]
+
+dtMonthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+# dtMonthName maps a month number (1-12) to its English name.
+dtMonthName m = dtMonthNames[m - 1]
+
+# dtIsWeekend is true for Saturday (6) and Sunday (0).
+dtIsWeekend date = let w = dtWeekdayOfDate date in w == 0 || w == 6
+
+# dtDaysUntilWeekday counts the days strictly after date until the next day
+# whose weekday index equals w (always at least 1).
+dtDaysUntilWeekday date w = let wd = dtWeekdayOfDate date in if wd == w then 7 else (w - wd + 7) % 7
+
+# dtNextWeekday advances a date to the next occurrence of weekday w, always
+# strictly after the given date (even when the date already falls on w).
+dtNextWeekday date w = dtAddDays date (dtDaysUntilWeekday date w)
+
+# dtWeekdayRange lists the dates from a start date for count days.
+dtWeekdayRange date count = [dtAddDays date k | k <- 0..count - 1]
+
+# ---------------------------------------------------------------------------
+# Formatting and parsing
+# ---------------------------------------------------------------------------
+
+# dtFormat renders a date as ISO-8601 "YYYY-MM-DD" with zero padding.
+dtFormat date = sprintf "%04d-%02d-%02d" date[0] date[1] date[2]
+
+# dtParse reads an ISO-8601 "YYYY-MM-DD" string, returning nil when the
+# input does not split into exactly three numeric parts.
+dtParse s = let p = split "-" s in if length p == 3 then [to_i p[0], to_i p[1], to_i p[2]] else nil
+
+# dtFormatRoundTrip formats then re-parses a date; useful in tests.
+dtFormatRoundTrip date = dtParse (dtFormat date)
+
+# dtFormatLong renders a date like "Wednesday, March 31, 2024".
+dtFormatLong date = "#{dtWeekdayName (dtWeekdayOfDate date)}, #{dtMonthName date[1]} #{date[2]}, #{sprintf "%04d" date[0]}"
+
+# dtFormatShort renders a date like "2024-03" (year and month only).
+dtFormatShort date = sprintf "%04d-%02d" date[0] date[1]
+
+# ---------------------------------------------------------------------------
+# Comparisons and spans
+# ---------------------------------------------------------------------------
+
+# dtCompare returns -1, 0 or 1 depending on whether a sorts before, with,
+# or after b.
+dtCompare a b = let x = dtToDaysDate a - dtToDaysDate b in if x < 0 then 0 - 1 else if x > 0 then 1 else 0
+
+# dtEqDates compares two dates for equality.
+dtEqDates a b = dtToDaysDate a == dtToDaysDate b
+
+# dtBefore is true when a is strictly before b.
+dtBefore a b = dtToDaysDate a < dtToDaysDate b
+
+# dtAfter is true when a is strictly after b.
+dtAfter a b = dtToDaysDate a > dtToDaysDate b
+
+# dtBetweenInclusive counts the calendar days from a to b including both
+# endpoints. When b precedes a the count is taken in the other direction,
+# so the result is never negative.
+dtBetweenInclusive a b = if dtDiffDays a b >= 0 then dtDiffDays a b + 1 else 0 - dtDiffDays b a + 1
+
+# dtSpanDays is the exclusive difference (b - a); same as dtDiffDays.
+dtSpanDays a b = dtDiffDays a b
+
+# dtAge computes a whole-year age: born is a [y, m, d] birth date and today
+# is a [y, m, d] reference date. A Feb 29 birthday is treated as Feb 28 in
+# common years.
+dtAge born today = let y = today[0] - born[0], bd = min2 born[2] (dtDaysInMonth today[0] born[1]) in if dtToDays today[0] born[1] bd > dtToDaysDate today then y - 1 else y
+
+# ---------------------------------------------------------------------------
+# Astronomical / historical helpers
+# ---------------------------------------------------------------------------
+
+# dtJulianDay converts a proleptic Gregorian date to its Julian Day Number
+# using the Fliegel-Van Flandern civil formula (integer arithmetic only).
+# 2000-01-01 (noon) is JDN 2451545; 1970-01-01 is JDN 2440588.
+dtJulianDay y m d = let a = (14 - m) / 12, yy = y + 4800 - a, mm = m + 12 * a - 3 in d + (153 * mm + 2) / 5 + 365 * yy + yy / 4 - yy / 100 + yy / 400 - 32045
+
+# dtJulianDayOfDate extracts the JDN from a [y, m, d] date.
+dtJulianDayOfDate date = dtJulianDay date[0] date[1] date[2]
+
+# dtJdnOffset is the JDN of 0001-01-01 in the proleptic Gregorian calendar;
+# subtracting it from a JDN yields a plain day number for dtFromDays.
+dtJdnOffset = 1721426
+
+# dtFromJulianDay is the inverse of dtJulianDay: it converts a JDN back to
+# a proleptic Gregorian [y, m, d] date by way of the day numbering.
+dtFromJulianDay jdn = dtFromDays (jdn - dtJdnOffset)
+
+# dtEaster computes the Anonymous Gregorian Easter date for year y as a
+# [y, m, d] list. The algorithm is the standard Meeus/Jones/Butcher
+# integer formula; Easter 2024 is 2024-03-31.
+dtEaster y = let a = y % 19, b = y / 100, c = y % 100, dd = b / 4, e = b % 4, f = (b + 8) / 25, g = (b - f + 1) / 3, h = (19 * a + b - dd - g + 15) % 30, i = c / 4, k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = (a + 11 * h + 22 * l) / 454, day = h + l - 7 * m + 114 in [y, day / 31, day % 31 + 1]
+
+# dtGoodFriday is the Friday before Easter of year y.
+dtGoodFriday y = dtAddDays (dtEaster y) (0 - 2)
+
+# dtEasterMonday is the day after Easter Sunday.
+dtEasterMonday y = dtAddDays (dtEaster y) 1
+
+# dtAshWednesday is 46 days before Easter (the traditional start of Lent).
+dtAshWednesday y = dtAddDays (dtEaster y) (0 - 46)
+
+# ---------------------------------------------------------------------------
+# Calendar walks
+# ---------------------------------------------------------------------------
+
+# dtMonthDates lists every date of month m in year y.
+dtMonthDates y m = [ [y, m, d] | d <- 1..dtDaysInMonth y m ]
+
+# dtYearDates lists every date of year y (365 or 366 entries). Built by
+# day arithmetic because flatten behaves differently across engines.
+dtYearDates y = [dtAddDays [y, 1, 1] k | k <- 0..dtDaysInYear y - 1]
+
+# dtWeekdaysOfMonth lists the weekday index (0-6) of each day of a month.
+dtWeekdaysOfMonth y m = [dtWeekday y m d | d <- 1..dtDaysInMonth y m]
+
+# dtFirstWeekdayOfMonth is the weekday index of the first day of a month.
+dtFirstWeekdayOfMonth y m = dtWeekday y m 1
+
+# dtCountWeekday counts how many days of a month fall on weekday w.
+dtCountWeekday y m w = length [d | d <- 1..dtDaysInMonth y m, dtWeekday y m d == w]
+
+# dtLastWeekdayOfMonth is the [y, m, d] of the last day of the month whose
+# weekday index equals w; returns nil when the month has no such day.
+dtLastWeekdayOfMonth y m w = let days = [d | d <- 1..dtDaysInMonth y m, dtWeekday y m d == w] in if length days == 0 then nil else [y, m, last days]
+
+# dtNthWeekdayOfMonth finds the d-day of month m in year y that is the
+# n-th (1-based) occurrence of weekday w; returns nil when there is none.
+dtNthWeekdayOfMonth y m n w = let days = [d | d <- 1..dtDaysInMonth y m, dtWeekday y m d == w] in if length days < n then nil else [y, m, days[n - 1]]
+
+# dtMonthRange lists the first-of-month dates from a start date stepping by
+# count months.
+dtMonthRange date count = [dtAddMonths date k | k <- 0..count - 1]
+
+# dtDayRange lists consecutive dates from a start date for count days.
+dtDayRange date count = [dtAddDays date k | k <- 0..count - 1]
+
+# ---------------------------------------------------------------------------
+# Miscellaneous helpers
+# ---------------------------------------------------------------------------
+
+# dtIsLeapDate is true when the date falls in a leap year.
+dtIsLeapDate date = dtLeap date[0]
+
+# dtDayOfWeek is an alias-friendly helper returning the weekday name.
+dtDayOfWeek date = dtWeekdayName (dtWeekdayOfDate date)
+
+# dtMonthOfYear is the month number of a date.
+dtMonthOfYear date = date[1]
+
+# dtYearOfYear is the year number of a date.
+dtYearOfYear date = date[0]
+
+# dtDayOfMonth is the day number of a date.
+dtDayOfMonth date = date[2]
+
+# dtMakeDate builds a date list from its parts.
+dtMakeDate y m d = [y, m, d]
+
+# dtClampDate forces a possibly-invalid date into the last valid day of
+# its month (used after arithmetic that may overshoot).
+dtClampDate date = [date[0], date[1], min2 date[2] (dtDaysInMonth date[0] date[1])]
+
+# dtWeekOfYearApprox gives a rough ISO-like week number (1-based) using
+# January 1st as the start of week 1. It is deterministic but not the
+# strict ISO-8601 week; for strict weeks use the JDN helpers instead.
+dtWeekOfYearApprox date = (dtDayOfYear date[0] date[1] date[2] + 5) / 7
+
+# dtDaysBetweenYears counts the days between January 1st of two years.
+dtDaysBetweenYears y1 y2 = dtYearsBefore y2 - dtYearsBefore y1
+
+# dtCenturyOf returns the century number (1-based) containing the year.
+dtCenturyOf y = (y - 1) / 100 + 1
+
+# dtDecadeOf returns the decade start year (e.g. 2020 for 2024).
+dtDecadeOf y = y - y % 10
+
+# dtIsBusinessDay is true on Monday..Friday (weekdays 1..5).
+dtIsBusinessDay date = let w = dtWeekdayOfDate date in w >= 1 && w <= 5
+
+# dtAddBusinessDays shifts a date forward by n weekdays, skipping weekends.
+# n must be non-negative; recursion depth equals n.
+dtAddBusinessDays date n = if n <= 0 then date else let nx = dtAddDays date 1 in if dtIsBusinessDay nx then dtAddBusinessDays nx (n - 1) else dtAddBusinessDays nx n
+
+# dtWeekdayOfNth lists the dates of the n-th weekday occurrences across a
+# month; used by holiday calculators.
+dtWeekdayOfNth y m n w = dtNthWeekdayOfMonth y m n w
+
+# dtJulianToGregorianPlaceholder: the JDN helpers above already work on the
+# proleptic Gregorian scale; this identity helper documents that choice.
+dtJdnIdentity date = dtFromJulianDay (dtJulianDayOfDate date)
+
+# dtRoundTripDays verifies the day-number round trip for a date.
+dtRoundTripDays date = dtFromDays (dtToDaysDate date)
+
+# dtEpochDays is the day number of the Unix epoch, 1970-01-01.
+dtEpochDays = dtToDays 1970 1 1
+
+# dtFromEpochDays converts a Unix-epoch day count to a [y, m, d] date.
+dtFromEpochDays n = dtAddDays [1970, 1, 1] n
+
+# dtToEpochDays converts a date to a Unix-epoch day count.
+dtToEpochDays date = dtDiffDays [1970, 1, 1] date
+
+# dtJdnEpoch is the JDN of the Unix epoch.
+dtJdnEpoch = dtJulianDay 1970 1 1
+
+# dtJdn2000 is the JDN of the J2000.0 epoch, 2000-01-01.
+dtJdn2000 = dtJulianDay 2000 1 1
+
+# ---------------------------------------------------------------------------
+# ISO-8601 week numbers
+# ---------------------------------------------------------------------------
+
+# dtIsoWeekday maps our weekday index (0 = Sunday) to the ISO one
+# (1 = Monday .. 7 = Sunday).
+dtIsoWeekday date = if dtWeekdayOfDate date == 0 then 7 else dtWeekdayOfDate date
+
+# dtIsoWeekCore applies the classic ordinal-based week formula:
+# week = (ordinal - isoWeekday + 10) / 7, clamped into the year's range.
+dtIsoWeekCore y m d = let ord = dtDayOfYear y m d, iso = dtIsoWeekday [y, m, d], w = (ord - iso + 10) / 7 in if w < 1 then dtIsoWeeksInYear (y - 1) else (if w > dtIsoWeeksInYear y then 1 else w)
+
+# dtIsoWeeksInYear is 53 when the year contains 53 Thursdays (equivalently
+# when Jan 1 or Dec 31 is a Thursday in a way that spans a full week),
+# and 52 otherwise.
+dtIsoWeeksInYear y = if dtWeekday y 12 31 == 4 then 53 else (if dtWeekday y 1 1 == 4 && dtLeap y then 53 else 52)
+
+# dtIsoWeek is the ISO-8601 week number of a date (1..53).
+dtIsoWeek date = dtIsoWeekCore date[0] date[1] date[2]
+
+# dtIsoWeekOf2024Jan1 sanity anchor used by the test suite.
+dtIsoWeekAnchor = dtIsoWeek [2024, 1, 1]
+
+# ---------------------------------------------------------------------------
+# Calendars: seasons, quarters, anniversaries
+# ---------------------------------------------------------------------------
+
+# dtSeason names the meteorological season of a month (northern hemisphere).
+dtSeason y m = if m <= 2 || m == 12 then "winter" else (if m <= 5 then "spring" else (if m <= 8 then "summer" else "fall"))
+
+# dtSeasonOf names the season of a date.
+dtSeasonOf date = dtSeason date[0] date[1]
+
+# dtDaysInQuarter y q sums the lengths of the quarter's three months.
+dtDaysInQuarter y q = sum [dtDaysInMonth y m | m <- 3 * q - 2..3 * q]
+
+# dtQuarterMonths lists the three month numbers of a quarter.
+dtQuarterMonths q = [3 * q - 2, 3 * q - 1, 3 * q]
+
+# dtAddQuarters shifts a date by n quarters (3 months each).
+dtAddQuarters date n = dtAddMonths date (3 * n)
+
+# dtAddWeeks shifts a date by n whole weeks.
+dtAddWeeks date n = dtAddDays date (7 * n)
+
+# dtMonthsBetween counts the calendar months from a to b (negative when b
+# precedes a), ignoring the day-of-month component.
+dtMonthsBetween a b = (b[0] - a[0]) * 12 + (b[1] - a[1])
+
+# dtFridayThe13th is true when the 13th of the month falls on a Friday.
+dtFridayThe13th y m = dtWeekday y m 13 == 5
+
+# dtFridayThe13thsOfYear lists the months of y whose 13th is a Friday.
+dtFridayThe13thsOfYear y = [m | m <- 1..12, dtFridayThe13th y m]
+
+# dtAnniversaryThisYear is the anniversary of a birthday in a target year,
+# clamped for Feb 29 birthdays in common years.
+dtAnniversaryThisYear born targetYear = [targetYear, born[1], min2 born[2] (dtDaysInMonth targetYear born[1])]
+
+# dtNextAnniversaryAfter is the first anniversary strictly after date.
+dtNextAnniversaryAfter born date = let cand = dtAnniversaryThisYear born date[0] in if dtToDaysDate cand > dtToDaysDate date then cand else dtAnniversaryThisYear born (date[0] + 1)
+
+# ---------------------------------------------------------------------------
+# List and batch helpers
+# ---------------------------------------------------------------------------
+
+# dtFormatList renders a list of dates in ISO format.
+dtFormatList dates = [dtFormat d | d <- dates]
+
+# dtSortDates sorts dates chronologically (list order on [y, m, d] equals
+# chronological order).
+dtSortDates dates = sort dates
+
+# dtMinDate picks the earlier of two dates.
+dtMinDate a b = if dtBefore a b then a else b
+
+# dtMaxDate picks the later of two dates.
+dtMaxDate a b = if dtAfter a b then a else b
+
+# dtWeekdayCounts counts the days of a month per weekday (Sun..Sat).
+dtWeekdayCounts y m = [dtCountWeekday y m w | w <- 0..6]
+
+# dtWeekdaySeries lists the weekday index of consecutive days.
+dtWeekdaySeries date count = [dtWeekdayOfDate (dtAddDays date k) | k <- 0..count - 1]
+
+# dtMonthStarts lists the first-of-month dates spanned by a date range.
+dtMonthStarts a b = let n = dtMonthsBetween a b, s = dtStartOfMonth a[0] a[1] in if n <= 0 then [s] else [s] ++ [dtAddMonths s k | k <- 1..n - 1]
+
+# dtJdnToDays converts a JDN to a plain day number.
+dtJdnToDays jdn = jdn - dtJdnOffset
+
+# dtDaysToJdn converts a plain day number to a JDN.
+dtDaysToJdn n = n + dtJdnOffset
+
+# dtUnixToJdn converts a Unix-epoch day count to a JDN.
+dtUnixToJdn n = n + dtJdnEpoch
+
+# dtJdnToUnix converts a JDN to a Unix-epoch day count.
+dtJdnToUnix jdn = jdn - dtJdnEpoch
+
+# dtDayNameSeries lists weekday names for consecutive days.
+dtDayNameSeries date count = [dtDayOfWeek (dtAddDays date k) | k <- 0..count - 1]
+
+# dtMonthNameSeries lists month names for a year.
+dtMonthNameSeries y = [dtMonthName m | m <- 1..12]
+
+# dtQuarterName names a quarter by number.
+dtQuarterName q = if q == 1 then "Q1" else (if q == 2 then "Q2" else (if q == 3 then "Q3" else "Q4"))
+
+# dtQuarterNameOf names the quarter of a date.
+dtQuarterNameOf date = dtQuarterName (dtQuarterOf date)
+
+# dtClampToMonth clamps a day into the valid range of its month.
+dtClampToMonth y m d = [y, m, min2 d (dtDaysInMonth y m)]
+
+# dtIsSameMonth is true when both dates fall in the same year and month.
+dtIsSameMonth a b = a[0] == b[0] && a[1] == b[1]
+
+# dtIsSameYear is true when both dates fall in the same year.
+dtIsSameYear a b = a[0] == b[0]
+
+# dtDaysToWeekend counts days until the next Saturday or Sunday (0 when
+# the date itself is a weekend day).
+dtDaysToWeekend date = let w = dtWeekdayOfDate date in if w == 6 then 0 else (if w == 5 then 1 else (if w == 0 then 5 else 6 - w))
+
+# dtBusinessDaysBetweenGo walks the range counting weekdays.
+dtBusinessDaysBetweenGo a b acc = if dtToDaysDate a > dtToDaysDate b then acc else (let nx = dtAddDays a 1, inc = if dtIsBusinessDay a then 1 else 0 in dtBusinessDaysBetweenGo nx b (acc + inc))
+
+# dtBusinessDaysBetween counts the weekdays from a to b, inclusive.
+dtBusinessDaysBetween a b = if dtBefore a b then dtBusinessDaysBetweenGo a b 0 else 0
+
+# dtTwelveHour renders an hour (0-23) in 12-hour form with meridiem.
+dtTwelveHour h = let h12 = if h % 12 == 0 then 12 else h % 12, mer = if h < 12 then "am" else "pm" in "#{h12}#{mer}"
+
+# dtAmPmSuffix is just the meridiem for an hour.
+dtAmPmSuffix h = if h < 12 then "am" else "pm"
+# ---------------------------------------------------------------------------
+# Names, eras, and short forms
+# ---------------------------------------------------------------------------
+
+# dtMonthAbbrev shortens a month name to its first three letters.
+dtMonthAbbrev m = substring (dtMonthName m) 0 3
+
+# dtMonthAbbrevSeries lists the abbreviations for all twelve months.
+dtMonthAbbrevSeries = [dtMonthAbbrev m | m <- 1..12]
+
+# dtWeekdayAbbrev shortens a weekday name to three letters.
+dtWeekdayAbbrev w = substring (dtWeekdayName w) 0 3
+
+# dtWeekdayAbbrevSeries lists the abbreviations for all seven weekdays.
+dtWeekdayAbbrevSeries = [dtWeekdayAbbrev w | w <- 0..6]
+
+# dtEra names the common-era side of the proleptic calendar.
+dtEra y = if y > 0 then "CE" else "BCE"
+
+# dtYearShort renders the last two digits of a year, zero-padded.
+dtYearShort y = sprintf "%02d" (y % 100)
+
+# ---------------------------------------------------------------------------
+# Month and range helpers
+# ---------------------------------------------------------------------------
+
+# dtDaysInMonthSeries lists the month lengths of a year, January first.
+dtDaysInMonthSeries y = [dtDaysInMonth y m | m <- 1..12]
+
+# dtCumulativeDays sums the days of the year up to (and including) month m.
+dtCumulativeDays y m = sum [dtDaysInMonth y k | k <- 1..m]
+
+# dtDayOfMonthSeries lists the day numbers of a month.
+dtDayOfMonthSeries y m = [d | d <- 1..dtDaysInMonth y m]
+
+# dtDateFromYearDay builds the n-th (1-based) day of year y.
+dtDateFromYearDay y n = dtAddDays [y, 1, 1] (n - 1)
+
+# dtYearDayFromDate is the day-of-year of a date (dtDayOfYear in list form).
+dtYearDayFromDate date = dtDayOfYear date[0] date[1] date[2]
+
+# dtIsDateInRange is true when a <= date <= b.
+dtIsDateInRange date a b = if dtBefore date a then false else (if dtAfter date b then false else true)
+
+# dtFilterRange keeps the dates that fall inside [a, b].
+dtFilterRange dates a b = [d | d <- dates, !(dtBefore d a), !(dtAfter d b)]
+
+# dtCountInRange counts the dates inside [a, b].
+dtCountInRange dates a b = length (dtFilterRange dates a b)
+
+# dtWeekendDates lists the weekend days of a month.
+dtWeekendDates y m = [d | d <- dtMonthDates y m, dtIsWeekend d]
+
+# dtBusinessDates lists the weekdays of a month.
+dtBusinessDates y m = [d | d <- dtMonthDates y m, dtIsBusinessDay d]
+
+# dtWeekendCountOfMonth counts weekend days in a month.
+dtWeekendCountOfMonth y m = length (dtWeekendDates y m)
+
+# dtBusinessCountOfMonth counts weekdays in a month.
+dtBusinessCountOfMonth y m = length (dtBusinessDates y m)
+
+# dtFirstOf y m is an alias for the first day of a month.
+dtFirstOf y m = dtStartOfMonth y m
+
+# dtMidMonth is the 15th of the month (always valid).
+dtMidMonth y m = [y, m, 15]
+
+# dtDateListFormat renders a list of dates one per line joined by commas.
+dtDateListFormat dates = join (dtFormatList dates) ", "

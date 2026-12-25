@@ -1,0 +1,174 @@
+import ../../stdlib/sortlib
+
+# ---- the classic sorts all agree on the same input ----
+
+data = [5, 3, 8, 1, 9, 2, 7, 4, 6, 5]
+puts (srtInsertion data)
+puts (srtSelection data)
+puts (srtBubble data)
+puts (srtMergesort data)
+puts (srtQuicksort data)
+puts (srtHeapsort data)
+puts (srtInsertion data == srtSelection data)
+puts (srtInsertion data == srtBubble data)
+puts (srtInsertion data == srtMergesort data)
+puts (srtInsertion data == srtQuicksort data)
+puts (srtInsertion data == srtHeapsort data)
+puts (srtInsertion [])
+puts (srtSelection [])
+puts (srtBubble [])
+puts (srtMergesort [])
+puts (srtQuicksort [])
+puts (srtHeapsort [])
+puts (srtQuicksort [42])
+puts (srtHeapsort [42])
+puts (srtInsertion [2, 2, 1])
+puts (srtHeapsort [3, 1, 2])
+puts (srtSelection [2, 1, 2])
+puts (srtBubble [2, 1])
+
+# ---- merge of two sorted lists ----
+
+puts (srtMerge [1, 3, 5] [2, 4, 6])
+puts (srtMerge [] [1, 2])
+puts (srtMerge [1, 2] [])
+puts (srtMerge [] [])
+puts (srtMerge [1] [1])
+
+# ---- radix sort for non-negative ints ----
+
+puts (srtRadix [170, 45, 75, 90, 802, 24, 2, 66])
+puts (srtRadix [])
+puts (srtRadix [7])
+puts (srtRadix [5, 5, 3, 3])
+puts (srtRadix [0, 10, 100, 9])
+puts (srtRadix (srtInsertion data))
+puts (srtRadix [1000000, 999, 42])
+
+# ---- binary search ----
+
+s = [1, 2, 3, 5, 8, 13, 21]
+puts (srchBinary s 1)
+puts (srchBinary s 13)
+puts (srchBinary s 21)
+puts (srtBinarySearch s 13)
+puts (srchBinary s 4)
+puts (srchBinary s 0)
+puts (srchBinary [] 1)
+puts (srchBinary [7] 7)
+puts (srchBinary [7] 8)
+
+# ---- lower / upper bound ----
+
+puts (srtLowerBound [1, 3, 3, 3, 5] 3)
+puts (srchUpperBound [1, 3, 3, 3, 5] 3)
+puts (srtLowerBound [1, 3, 3, 3, 5] 4)
+puts (srtLowerBound [1, 3, 3, 3, 5] 0)
+puts (srtLowerBound [1, 3, 3, 3, 5] 6)
+puts (srchUpperBound [1, 3, 3, 3, 5] 0)
+puts (srchUpperBound [1, 3, 3, 3, 5] 6)
+puts (srtLowerBound [] 5)
+puts (srchUpperBound [] 5)
+
+# ---- sorted-list utilities ----
+
+puts (srtIsSorted [1, 2, 2, 3])
+puts (srtIsSorted [1, 3, 2])
+puts (srtIsSorted [])
+puts (srtIsSorted [5])
+puts (srtDedupeSorted [1, 1, 2, 3, 3, 3])
+puts (srtDedupeSorted [])
+puts (srtDedupeSorted [2, 2])
+puts (srtTopK 3 data)
+puts (srtTopK 0 data)
+puts (srtTopK 20 data)
+
+# ---- predicate search ----
+
+puts (srchFirstTrue { |x| x > 5 } data)
+puts (srchFirstTrue { |x| x > 100 } data)
+puts (srchLastTrue { |x| x > 5 } data)
+puts (srchLastTrue { |x| x > 100 } data)
+puts (srchFirstTrue { |x| x == 5 } data)
+puts (srchLastTrue { |x| x == 5 } data)
+puts (srchFirstTrue { |x| x > 5 } [])
+
+# ---- Kadane max subarray ----
+
+k = srchMaxSubarrayKadane [-2, 1, -3, 4, -1, 2, 1, -5, 4]
+puts (k["sum"])
+puts (k["start"])
+puts (k["end"])
+k2 = srchMaxSubarrayKadane [-3, -1, -7]
+puts (k2["sum"])
+puts (k2["start"])
+puts (k2["end"])
+k3 = srchMaxSubarrayKadane [4]
+puts (k3["sum"])
+puts (k3["start"])
+puts (k3["end"])
+puts (srchMaxSubarrayKadane [])
+k4 = srchMaxSubarrayKadane [1, 2, 3]
+puts (k4["sum"])
+puts (k4["start"])
+puts (k4["end"])
+k5 = srchMaxSubarrayKadane [5, -3, 4]
+puts (k5["sum"])
+puts (k5["start"])
+puts (k5["end"])
+
+# ---- longest run ----
+
+r = srchLongestRun [1, 1, 2, 2, 2, 3, 1, 1]
+puts (r["len"])
+puts (r["val"])
+puts (r["start"])
+r2 = srchLongestRun [1, 2, 3]
+puts (r2["len"])
+puts (r2["val"])
+puts (r2["start"])
+r3 = srchLongestRun [4, 4]
+puts (r3["len"])
+puts (r3["val"])
+puts (r3["start"])
+r4 = srchLongestRun [2, 2, 1, 1, 1]
+puts (r4["len"])
+puts (r4["val"])
+puts (r4["start"])
+puts (srchLongestRun [])
+
+# ---- two sum ----
+
+puts (srchTwoSum [2, 7, 11, 15] 9)
+puts (srchTwoSum [3, 3] 6)
+puts (srchTwoSum [1, 2] 100)
+puts (srchTwoSum [] 5)
+puts (srchTwoSum [-1, 2, 1] 0)
+
+# ---- exponential search ----
+
+puts (srchExponential s 1)
+puts (srchExponential s 21)
+puts (srchExponential s 13)
+puts (srchExponential s 4)
+puts (srchExponential [] 1)
+puts (srchExponential [7] 7)
+puts (srchExponential [7] 8)
+
+# ---- jump search ----
+
+puts (srchJump s 1)
+puts (srchJump s 21)
+puts (srchJump s 8)
+puts (srchJump s 4)
+puts (srchJump [] 1)
+puts (srchJump [7] 7)
+puts (srchJump [7] 8)
+
+# ---- zip sort (pairs ordered by key) ----
+
+puts (srchZipSort [[2, "b"], [1, "a"], [3, "c"]])
+puts (srchZipSort [])
+puts (srchZipSort [[5, "x"]])
+puts (srchZipSort [[1, "a"], [1, "b"], [0, "z"]])
+puts (srchZipSort [[3, 30], [1, 10], [2, 20]])

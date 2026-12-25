@@ -1,0 +1,432 @@
+module Units
+
+# A unit-conversion toolkit for the Raskell standard library.
+#
+# Every category is modelled the same way: a dictionary mapping unit names
+# to their factor against a base unit (metres for length, kilograms for
+# mass, seconds for time, bytes for data, pascals for pressure, joules for
+# energy). Conversion is a single multiply-divide through the base unit:
+#
+#     value_in_to = value * factor(from) / factor(to)
+#
+# Factors are exact decimal literals where a definition exists (foot,
+# pound, calorie, ...), so results are as accurate as double arithmetic
+# allows. Temperatures are affine, not linear, so they get their own
+# dedicated functions rather than a factor table.
+#
+# Every top-level name is prefixed with `un`. All bodies are single-line
+# expressions so the module parses identically under the GHC VM and the
+# C compiler.
+
+# ---------------------------------------------------------------------------
+# Factor tables (each value is "how many base units in one of these")
+# ---------------------------------------------------------------------------
+
+# Length, base unit: metre.
+unLenF = {"km": 1000.0, "m": 1.0, "cm": 0.01, "mm": 0.001, "um": 0.000001, "nm": 0.000000001, "mi": 1609.344, "yd": 0.9144, "ft": 0.3048, "in": 0.0254, "nmi": 1852.0, "furlong": 201.168, "chain": 20.1168, "rod": 5.0292, "fathom": 1.8288, "league": 4828.032}
+
+# Mass, base unit: kilogram.
+unMassF = {"t": 1000000.0, "kg": 1.0, "g": 0.001, "mg": 0.000001, "ug": 0.000000001, "lb": 0.45359237, "oz": 0.028349523125, "st": 6.35029318, "ton": 907.18474, "tonne": 1000.0, "grain": 0.00006479891, "drachm": 0.0017718451953125, "stone": 6.35029318, "pound": 0.45359237, "ounce": 0.028349523125}
+
+# Time, base unit: second.
+unTimeF = {"ns": 0.000000001, "us": 0.000001, "ms": 0.001, "s": 1.0, "min": 60.0, "h": 3600.0, "hr": 3600.0, "day": 86400.0, "week": 604800.0, "fortnight": 1209600.0, "decade": 315576000.0, "century": 3155760000.0, "millennium": 31557600000.0}
+
+# Data, base unit: byte. SI prefixes are powers of 1000, IEC prefixes are
+# powers of 1024.
+unDataF = {"B": 1.0, "KB": 1000.0, "MB": 1000000.0, "GB": 1000000000.0, "TB": 1000000000000.0, "PB": 1000000000000000.0, "KiB": 1024.0, "MiB": 1048576.0, "GiB": 1073741824.0, "TiB": 1099511627776.0, "bit": 0.125}
+
+# Pressure, base unit: pascal.
+unPresF = {"Pa": 1.0, "kPa": 1000.0, "MPa": 1000000.0, "bar": 100000.0, "mbar": 100.0, "atm": 101325.0, "psi": 6894.757293168361, "torr": 133.32236842105263, "mmHg": 133.322387415, "inHg": 3386.389}
+
+# Energy, base unit: joule.
+unEnergyF = {"J": 1.0, "kJ": 1000.0, "MJ": 1000000.0, "cal": 4.184, "kcal": 4184.0, "Wh": 3600.0, "kWh": 3600000.0, "MWh": 3600000000.0, "eV": 1.602176634e-19, "keV": 1.602176634e-16, "MeV": 1.602176634e-13, "BTU": 1055.05585262, "therm": 105505585.262, "erg": 0.0000001}
+
+# ---------------------------------------------------------------------------
+# Generic conversion
+# ---------------------------------------------------------------------------
+
+# unFactorsOf maps a category name to its factor table, or nil for an
+# unknown category.
+unFactorsOf cat = if cat == "length" then unLenF else (if cat == "mass" then unMassF else (if cat == "time" then unTimeF else (if cat == "data" then unDataF else (if cat == "pressure" then unPresF else (if cat == "energy" then unEnergyF else nil)))))
+
+# unUnitFactor returns the factor of a single unit in a category, or nil
+# when the category or the unit is unknown.
+unUnitFactor u cat = let f = unFactorsOf cat in if f == nil then nil else f[u]
+
+# unConvert v fromUnit toUnit category converts a value between two units
+# of the same category, or returns nil when either unit (or the category)
+# is unknown.
+unConvert v fu tu cat = let f = unFactorsOf cat in if f == nil then nil else (if f[fu] == nil then nil else (if f[tu] == nil then nil else to_f v * f[fu] / f[tu]))
+
+# unConvertOr converts and falls back to a default when conversion fails.
+unConvertOr v fu tu cat d = let r = unConvert v fu tu cat in if r == nil then d else r
+
+# unCategoryUnits lists the unit names known for a category (order follows
+# the dictionary; do not compare the printed form across engines).
+unCategoryUnits cat = let f = unFactorsOf cat in if f == nil then [] else f.keys
+
+# unKnownUnit is true when u is a valid unit of category.
+unKnownUnit u cat = let f = unFactorsOf cat in if f == nil then false else f[u] != nil
+
+# unCategories lists the supported conversion categories.
+unCategories = ["length", "mass", "time", "data", "pressure", "energy"]
+
+# unSameCategory is true when both units belong to the same category.
+unSameCategory u1 u2 = length [c | c <- unCategories, unKnownUnit u1 c, unKnownUnit u2 c] > 0
+
+# ---------------------------------------------------------------------------
+# Category helpers
+# ---------------------------------------------------------------------------
+
+# unLength converts between two length units.
+unLength v fu tu = unConvert v fu tu "length"
+
+# unMass converts between two mass units.
+unMass v fu tu = unConvert v fu tu "mass"
+
+# unTime converts between two time units.
+unTime v fu tu = unConvert v fu tu "time"
+
+# unData converts between two data units.
+unData v fu tu = unConvert v fu tu "data"
+
+# unPressure converts between two pressure units.
+unPressure v fu tu = unConvert v fu tu "pressure"
+
+# unEnergy converts between two energy units.
+unEnergy v fu tu = unConvert v fu tu "energy"
+
+# ---------------------------------------------------------------------------
+# Length specials
+# ---------------------------------------------------------------------------
+
+# unToMetres normalises any length unit to metres.
+unToMetres v u = unLength v u "m"
+
+# unFromMetres builds any length unit from metres.
+unFromMetres v u = unLength v "m" u
+
+# unFeetToInches converts feet to inches.
+unFeetToInches ft = unLength ft "ft" "in"
+
+# unMilesToKm converts miles to kilometres.
+unMilesToKm mi = unLength mi "mi" "km"
+
+# ---------------------------------------------------------------------------
+# Mass specials
+# ---------------------------------------------------------------------------
+
+# unToKg normalises any mass unit to kilograms.
+unToKg v u = unMass v u "kg"
+
+# unFromKg builds any mass unit from kilograms.
+unFromKg v u = unMass v "kg" u
+
+# unLbsToOz converts pounds to ounces.
+unLbsToOz lb = unMass lb "lb" "oz"
+
+# ---------------------------------------------------------------------------
+# Time specials
+# ---------------------------------------------------------------------------
+
+# unToSeconds normalises any time unit to seconds.
+unToSeconds v u = unTime v u "s"
+
+# unFromSeconds builds any time unit from seconds.
+unFromSeconds v u = unTime v "s" u
+
+# unDurationToHMS splits a second count into whole h, m, s components.
+unDurationToHMS secs = let s = to_i secs % 60, mTotal = to_i secs / 60, m = mTotal % 60, h = mTotal / 60 in [h, m, s]
+
+# unHumanDuration renders a second count as "HH:MM:SS".
+unHumanDuration secs = let c = unDurationToHMS secs in sprintf "%02d:%02d:%02d" c[0] c[1] c[2]
+
+# ---------------------------------------------------------------------------
+# Data specials
+# ---------------------------------------------------------------------------
+
+# unToBytes normalises any data unit to bytes.
+unToBytes v u = unData v u "B"
+
+# unFromBytes builds any data unit from bytes.
+unFromBytes v u = unData v "B" u
+
+# unBitsToBytes converts a bit count to bytes.
+unBitsToBytes bits = unData bits "bit" "B"
+
+# unDataRatio compares two data units directly (a in b units).
+unDataRatio a b = unData a "B" b
+
+# ---------------------------------------------------------------------------
+# Pressure specials
+# ---------------------------------------------------------------------------
+
+# unToPascals normalises any pressure unit to pascals.
+unToPascals v u = unPressure v u "Pa"
+
+# unFromPascals builds any pressure unit from pascals.
+unFromPascals v u = unPressure v "Pa" u
+
+# unAtmToPsi converts standard atmospheres to psi.
+unAtmToPsi atm = unPressure atm "atm" "psi"
+
+# unBarToKPa converts bar to kilopascals.
+unBarToKPa bar = unPressure bar "bar" "kPa"
+
+# ---------------------------------------------------------------------------
+# Energy specials
+# ---------------------------------------------------------------------------
+
+# unToJoules normalises any energy unit to joules.
+unToJoules v u = unEnergy v u "J"
+
+# unFromJoules builds any energy unit from joules.
+unFromJoules v u = unEnergy v "J" u
+
+# unKWhToMJ converts kilowatt-hours to megajoules.
+unKWhToMJ kWh = unEnergy kWh "kWh" "MJ"
+
+# unKcalToKJ converts food calories to kilojoules.
+unKcalToKJ kcal = unEnergy kcal "kcal" "kJ"
+
+# ---------------------------------------------------------------------------
+# Temperature (affine conversions, no factor table)
+# ---------------------------------------------------------------------------
+
+# unTempC2F converts Celsius to Fahrenheit.
+unTempC2F c = c * 9.0 / 5.0 + 32.0
+
+# unTempF2C converts Fahrenheit to Celsius.
+unTempF2C f = (f - 32.0) * 5.0 / 9.0
+
+# unTempC2K converts Celsius to Kelvin.
+unTempC2K c = c + 273.15
+
+# unTempK2C converts Kelvin to Celsius.
+unTempK2C k = k - 273.15
+
+# unTempF2K converts Fahrenheit to Kelvin.
+unTempF2K f = (f - 32.0) * 5.0 / 9.0 + 273.15
+
+# unTempK2F converts Kelvin to Fahrenheit.
+unTempK2F k = (k - 273.15) * 9.0 / 5.0 + 32.0
+
+# unTempIsAbsoluteZero is true for any Kelvin reading at or below 0 K.
+unTempIsAbsoluteZero k = k <= 0.0
+
+# unTempBoilingC is the Celsius boiling point of water at 1 atm.
+unTempBoilingC = 100.0
+
+# unTempFreezingC is the Celsius freezing point of water at 1 atm.
+unTempFreezingC = 0.0
+
+# unTempC2R converts Celsius to Rankine.
+unTempC2R c = (c + 273.15) * 9.0 / 5.0
+
+# unTempR2C converts Rankine to Celsius.
+unTempR2C r = r * 5.0 / 9.0 - 273.15
+
+# ---------------------------------------------------------------------------
+# Formatting
+# ---------------------------------------------------------------------------
+
+# unFormat renders a converted value with four decimal places. Returns
+# "nil" when the conversion itself failed.
+unFormat v fu tu cat = let r = unConvert v fu tu cat in if r == nil then "nil" else sprintf "%.4f" r
+
+# unFormatLength renders a length conversion.
+unFormatLength v fu tu = unFormat v fu tu "length"
+
+# unFormatMass renders a mass conversion.
+unFormatMass v fu tu = unFormat v fu tu "mass"
+
+# unFormatTime renders a time conversion.
+unFormatTime v fu tu = unFormat v fu tu "time"
+
+# unFormatData renders a data conversion.
+unFormatData v fu tu = unFormat v fu tu "data"
+
+# unFormatPressure renders a pressure conversion.
+unFormatPressure v fu tu = unFormat v fu tu "pressure"
+
+# unFormatEnergy renders an energy conversion.
+unFormatEnergy v fu tu = unFormat v fu tu "energy"
+
+# unFormatTempC2F renders a Celsius-to-Fahrenheit conversion.
+unFormatTempC2F c = sprintf "%.4f" (unTempC2F c)
+
+# unFormatTempF2C renders a Fahrenheit-to-Celsius conversion.
+unFormatTempF2C f = sprintf "%.4f" (unTempF2C f)
+
+# unConvertChainGo walks the unit list, converting at each step from the
+# previous unit to the next one; unknown units leave the value unchanged.
+unConvertChainGo val us i cat = if i >= length us - 1 then val else unConvertChainGo (unConvertOr val us[i] us[i + 1] cat us[i + 1]) us (i + 1) cat
+
+# unConvertChain converts v through a list of same-category units in order
+# (v starts out expressed in units[0]); the result is in the last unit.
+unConvertChain v cat units = if length units < 2 then v else unConvertChainGo v units 0 cat
+
+# unBaseOf returns the base unit name of a category.
+unBaseOf cat = if cat == "length" then "m" else (if cat == "mass" then "kg" else (if cat == "time" then "s" else (if cat == "data" then "B" else (if cat == "pressure" then "Pa" else (if cat == "energy" then "J" else "")))))
+
+# unAllUnits lists every unit name across every category (for diagnostics;
+# the printed list ordering follows dictionary order).
+unAllUnits = flatten [unCategoryUnits c | c <- unCategories]
+
+# unCountUnits reports how many units a category knows.
+unCountUnits cat = length (unCategoryUnits cat)
+
+# unConvertRoundTrip converts v from->to->back; the result should equal v
+# up to floating point noise.
+unConvertRoundTrip v fu tu cat = unConvert (unConvert v fu tu cat) tu fu cat
+
+# ---------------------------------------------------------------------------
+# Base-unit normalisation and full tables
+# ---------------------------------------------------------------------------
+
+# unToBase converts a value from any unit of a category into the base
+# unit (metres, kilograms, seconds, bytes, pascals, joules).
+unToBase v u cat = unConvert v u (unBaseOf cat) cat
+
+# unFromBase converts a base-unit value into any unit of the category.
+unFromBase v cat u = unConvert v (unBaseOf cat) u cat
+
+# unAllConversions lists [unit, value] pairs: v is interpreted in the
+# base unit and expressed in every known unit of the category.
+unAllConversions v cat = [[u, unFromBase v cat u] | u <- unCategoryUnits cat]
+
+# unAllConversionsFrom is the same table but v starts out in unit fu.
+unAllConversionsFrom v fu cat = [[u, unConvert v fu u cat] | u <- unCategoryUnits cat]
+
+# unFormattedAll renders the full conversion table with four decimals;
+# handy for human-readable reports.
+unFormattedAll v cat = [[u, sprintf "%.4f" (unFromBase v cat u)] | u <- unCategoryUnits cat]
+
+# unLengthAll converts a metre value into every length unit.
+unLengthAll v = unAllConversions v "length"
+
+# unMassAll converts a kilogram value into every mass unit.
+unMassAll v = unAllConversions v "mass"
+
+# unTimeAll converts a second value into every time unit.
+unTimeAll v = unAllConversions v "time"
+
+# unDataAll converts a byte value into every data unit.
+unDataAll v = unAllConversions v "data"
+
+# unPressureAll converts a pascal value into every pressure unit.
+unPressureAll v = unAllConversions v "pressure"
+
+# unEnergyAll converts a joule value into every energy unit.
+unEnergyAll v = unAllConversions v "energy"
+
+# unConvertTableFrom renders a conversion table as strings.
+unConvertTableFrom v fu cat = [[u, sprintf "%.4f" (unConvert v fu u cat)] | u <- unCategoryUnits cat]
+
+# unUnitCount is an alias for unCountUnits.
+unUnitCount cat = unCountUnits cat
+
+# unHasUnit is true when both units exist and share a category.
+unHasUnit u1 u2 = unSameCategory u1 u2
+
+# ---------------------------------------------------------------------------
+# Temperature as a four-scale converter
+# ---------------------------------------------------------------------------
+
+# unTempToC normalises any temperature scale to Celsius (nil if unknown).
+unTempToC v fu = if fu == "C" then to_f v else (if fu == "F" then unTempF2C v else (if fu == "K" then unTempK2C v else (if fu == "R" then unTempR2C v else nil)))
+
+# unTempFromC builds any temperature scale from Celsius (nil if unknown).
+unTempFromC v tu = if tu == "C" then v else (if tu == "F" then unTempC2F v else (if tu == "K" then unTempC2K v else (if tu == "R" then unTempC2R v else nil)))
+
+# unTempConvert converts between any two of C, F, K, R.
+unTempConvert v fu tu = let c = unTempToC v fu in if c == nil then nil else unTempFromC c tu
+
+# unTempConvertAll lists [scale, value] pairs for C, F, K and R.
+unTempConvertAll v fu = let c = unTempToC v fu in if c == nil then [] else [["C", c], ["F", unTempC2F c], ["K", unTempC2K c], ["R", unTempC2R c]]
+
+# unTempIsBoiling is true for the Celsius boiling point at 1 atm.
+unTempIsBoiling v fu = unTempToC v fu == unTempBoilingC
+
+# unTempIsFreezing is true for the Celsius freezing point at 1 atm.
+unTempIsFreezing v fu = unTempToC v fu == unTempFreezingC
+
+# unTempBodyC is normal human body temperature in Celsius.
+unTempBodyC = 37.0
+
+# unTempBodyF is normal human body temperature in Fahrenheit.
+unTempBodyF = unTempC2F 37.0
+
+# unTempRoomC is a comfortable room temperature in Celsius.
+unTempRoomC = 21.0
+
+# unTempFormat renders a temperature conversion with four decimals.
+unTempFormat v fu tu = let r = unTempConvert v fu tu in if r == nil then "nil" else sprintf "%.4f" r
+# ---------------------------------------------------------------------------
+# Bulk conversions and scale helpers
+# ---------------------------------------------------------------------------
+
+# unTempScales lists the supported temperature scales.
+unTempScales = ["C", "F", "K", "R"]
+
+# unTempIsScale is true for a known temperature scale name.
+unTempIsScale fu = fu in unTempScales
+
+# unConvertMany converts v from several units into one unit.
+unConvertMany v fus tu cat = [unConvert v fu tu cat | fu <- fus]
+
+# unConvertAllTo converts every unit of a category into one target unit.
+unConvertAllTo v cat tu = unConvertMany v (unCategoryUnits cat) tu cat
+
+# unRatioUnits is the factor of one unit expressed in another.
+unRatioUnits a b cat = unConvert 1 a b cat
+
+# unSelfRatio is always exactly 1 for a valid unit.
+unSelfRatio u cat = unRatioUnits u u cat
+
+# unReciprocalRatio inverts a conversion: the units you get back when you
+# convert 1 unit-a into unit-b and then 1 unit-b back.
+unReciprocalRatio a b cat = unRatioUnits b a cat
+
+# unLengthRatioMiPerKm is the miles-per-kilometre constant (0.6214...).
+unLengthRatioMiPerKm = unRatioUnits "km" "mi" "length"
+
+# unMassRatioLbPerKg is the pounds-per-kilogram constant (2.2046...).
+unMassRatioLbPerKg = unRatioUnits "kg" "lb" "mass"
+
+# unTimeRatioMinPerH is minutes per hour (60).
+unTimeRatioMinPerH = unRatioUnits "h" "min" "time"
+
+# unDataRatioKiBPerMB is kibibytes per megabyte (the SI/IEC mismatch).
+unDataRatioKiBPerMB = unRatioUnits "MB" "KiB" "data"
+
+# unPresRatioPsiPerBar is psi per bar (14.5038...).
+unPresRatioPsiPerBar = unRatioUnits "bar" "psi" "pressure"
+
+# unEnergyRatioCalPerKJ is calories per kilojoule (239.0...).
+unEnergyRatioCalPerKJ = unRatioUnits "kJ" "cal" "energy"
+
+# unTempSpreadC is the Celsius degree size relative to a Fahrenheit degree
+# (1 C degree = 1.8 F degrees).
+unTempSpreadC = 1.8
+
+# unFormatTempAll renders a temperature in all four scales as strings.
+unFormatTempAll v fu = let c = unTempToC v fu in if c == nil then [] else [["C", sprintf "%.4f" c], ["F", sprintf "%.4f" (unTempC2F c)], ["K", sprintf "%.4f" (unTempC2K c)], ["R", sprintf "%.4f" (unTempC2R c)]]
+
+# unSummaryLength lists every length conversion as formatted strings.
+unSummaryLength v = unFormattedAll v "length"
+
+# unSummaryMass lists every mass conversion as formatted strings.
+unSummaryMass v = unFormattedAll v "mass"
+
+# unSummaryTime lists every time conversion as formatted strings.
+unSummaryTime v = unFormattedAll v "time"
+
+# unSummaryData lists every data conversion as formatted strings.
+unSummaryData v = unFormattedAll v "data"
+
+# unSummaryPressure lists every pressure conversion as formatted strings.
+unSummaryPressure v = unFormattedAll v "pressure"
+
+# unSummaryEnergy lists every energy conversion as formatted strings.
+unSummaryEnergy v = unFormattedAll v "energy"

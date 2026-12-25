@@ -1,0 +1,67 @@
+module Validate
+
+# Small validation toolkit. A validator is a function value: value ->
+# true (ok) or false (error). vAll composes them and vResult shapes the
+# report.
+
+vRequired d key = d.has_key?(key) && d.get(key) != nil
+
+vNonEmpty s = length s > 0
+
+vMinLen s n = length s >= n
+
+vMaxLen s n = length s <= n
+
+vLenBetween s lo hi = length s >= lo && length s <= hi
+
+vInRange x lo hi = x >= lo && x <= hi
+
+vIntInRange x lo hi = x >= lo && x <= hi
+
+vOneOf x options = x in options
+
+vNoneOf x options = not (x in options)
+
+vPositive x = x > 0
+
+vNonNegative x = x >= 0
+
+vEmail s =
+  let at = index_of s "@"
+      dot = index_of s "."
+  in at > 0 && dot > at && index_of s " " < 0
+
+vDigits s = vAllChars s { |c| c >= "0" && c <= "9" }
+
+vAllChars s pred = all { |c| pred c } (s.chars)
+
+vNoWhitespace s = index_of s " " < 0 && index_of s "\t" < 0 && index_of s "\n" < 0
+
+vStartsWith s prefix = s.start_with?(prefix)
+
+vEndsWith s suffix = s.end_with?(suffix)
+
+vMatchesAny s patterns = any { |p| s.start_with?(p) } patterns
+
+vIsEven x = x % 2 == 0
+
+vIsOdd x = x % 2 != 0
+
+# Apply a list of (name, validator) pairs to a value dict; returns
+# {"ok": bool, "errors": [names...], "checked": n}.
+vAll fields d =
+  let results = [ { "name" => name, "ok" => check (d.get name) } | [name, check] <- fields.to_a() ]
+      errors = [r.name | r <- results, not r.ok]
+  in { "ok" => length errors == 0, "errors" => errors, "checked" => length results }
+
+vCheckOne check v = check v
+
+vResult ok errors = { "ok" => ok, "errors" => errors }
+
+vMergeErrors a b = { "ok" => a.ok && b.ok, "errors" => a.errors ++ b.errors }
+
+vCountErrors fields d = length (vAll fields d).errors
+
+vFirstError fields d =
+  let errors = (vAll fields d).errors
+  in if length errors == 0 then "" else errors[0]

@@ -453,7 +453,7 @@ int main(int argc, char **argv) {
   for (i = 1; i < argc; i++) {
     char *arg = argv[i];
     if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) { print_usage(stdout); return 0; }
-    if (strcmp(arg, "--version") == 0 || strcmp(arg, "-v") == 0) { puts("raskellcc 1.1.0"); return 0; }
+    if (strcmp(arg, "--version") == 0 || strcmp(arg, "-v") == 0) { puts("raskellcc 1.2.0"); return 0; }
     if (strcmp(arg, "--target") == 0) {
       if (++i >= argc) { fputs("error: --target needs a value\n", stderr); return 1; }
       target = argv[i];
@@ -499,8 +499,26 @@ int main(int argc, char **argv) {
   }
   {
     char *source = assemble_units();
-    TokenList tokens = lex_source(source);
-    Program program = parse_program(&tokens);
+    Program program;
+    int u;
+    program.items = NULL;
+    program.len = 0;
+    program.cap = 0;
+    for (u = 0; u < unit_count; u++) {
+      TokenList tokens = lex_source(units[u].source);
+      Program up = parse_program(&tokens);
+      int k;
+      for (k = 0; k < up.len; k++) {
+        TopDecl d = up.items[k];
+        d.unit = u;
+        if (program.len >= program.cap) {
+          program.cap = program.cap ? program.cap * 2 : 64;
+          program.items = realloc(program.items, sizeof(TopDecl) * (size_t)program.cap);
+          if (!program.items) { fputs("out of memory\n", stderr); exit(1); }
+        }
+        program.items[program.len++] = d;
+      }
+    }
     char *generated = generate_c(&program);
     char *out_path;
     if (output) out_path = xstrdup_main(output);

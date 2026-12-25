@@ -1,0 +1,69 @@
+module Path
+
+# Path manipulation over forward-slash paths. Pure string work; no
+# filesystem access here (see the io_* builtins for that).
+
+pIsAbsolute path = length path > 0 && path.substring(0, 1) == "/"
+
+pParts path = split "/" (pNormalize path)
+
+pSegments path = [p | p <- pParts path, p != ""]
+
+pNormalize path =
+  let absolute = pIsAbsolute path
+      raw = split "/" path
+      parts = [p | p <- raw, p != "" && p != "."]
+      stack = pFoldSlashes parts []
+  in (if absolute then "/" else "") ++ join "/" stack
+
+pFoldSlashes [] acc = reverse acc
+pFoldSlashes [".", ...rest] acc = pFoldSlashes rest acc
+pFoldSlashes ["..", ...rest] acc =
+  if length acc > 0 && (head acc) != ".."
+    then pFoldSlashes rest (tail acc)
+    else pFoldSlashes rest ([".."] ++ acc)
+pFoldSlashes [x, ...rest] acc = pFoldSlashes rest ([x] ++ acc)
+
+pDirname path =
+  let segs = pSegments path
+      absolute = pIsAbsolute path
+  in if length segs <= 1
+    then if absolute then "/" else "."
+    else (if absolute then "/" else "") ++ join "/" (take (length segs - 1) segs)
+
+pBasename path =
+  let segs = pSegments path
+  in if length segs == 0 then "" else (reverse segs)[0]
+
+pExt path =
+  let base = pBasename path
+      dot = index_of base "."
+  in if dot < 0 || dot == length base - 1 then "" else base.substring(dot)
+
+pStem path =
+  let base = pBasename path
+      ext = pExt path
+  in if length ext == 0 then base else base.substring(0, length base - length ext)
+
+pSwapExt path newExt =
+  let dir = pDirname path
+      stem = pStem path
+      ext = if length newExt > 0 && newExt.substring(0, 1) != "." then "." ++ newExt else newExt
+  in if dir == "." then stem ++ ext else dir ++ "/" ++ stem ++ ext
+
+pJoin a b =
+  if pIsAbsolute b then b
+  else if length a == 0 then b
+  else if a == "/" then "/" ++ b
+  else if (reverse a)[0] == "/" then a ++ b
+  else a ++ "/" ++ b
+
+pParentCount path n =
+  let segs = pSegments path
+  in if n >= length segs then "" else "/" ++ join "/" (drop n segs)
+
+pFileName path = pBasename path
+
+pDepth path = length (pSegments path)
+
+pHasExt path ext = pExt path == (if length ext > 0 && ext.substring(0, 1) != "." then "." ++ ext else ext)

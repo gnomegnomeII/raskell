@@ -1,0 +1,55 @@
+module Diff
+
+# Line diff utilities for Raskell (tag: df), operating on LISTS OF STRINGS
+# (typically lines of text).
+#
+#   dfLcs a b              -- length of the longest common subsequence
+#   dfDiffLines a b        -- tagged lines: " common", "- removed", "+ added"
+#   dfDiffStat a b         -- [added, removed] counts
+#   dfSimilarity a b       -- 2*LCS / (|a|+|b|) as a float in 0..1
+#
+# The LCS matrix is built with foldl (one row per element of a); the diff
+# itself is produced by backtracking the matrix. Backtracking is recursive
+# with depth |a|+|b|, which is fine for line-sized inputs (hundreds), not
+# for megabyte files.
+#
+# Every top-level name is prefixed with `df`; all bodies are single-line
+# expressions.
+
+dfChars s = [c | c <- s]
+
+# ---------------------------------------------------------------- LCS
+
+# dfFullCell advances one LCS cell. State `st` holds the current row's
+# values computed so far, reversed (st[0] = cur[j-1]); the column index is
+# length st. LCS row 0 and column 0 are all zeros.
+dfFullCell st prev ai bj = let j = length st in [if ai == bj then prev[j - 1] + 1 else max_list [prev[j], st[0]]] ++ st
+
+# dfRow computes one full LCS row (returned in normal order).
+dfRow ai prev bs = reverse (foldl { |st, bj| dfFullCell st prev ai bj } [0] bs)
+
+# dfMatrix builds the whole (na+1) x (nb+1) LCS matrix as a list of rows.
+dfMatrix a b = let bs = dfChars b; initR = [0 | j <- 0..length bs]; levPairs = zip (1..length (dfChars a)) (dfChars a) in foldl { |rows, pair| rows ++ [dfRow pair[1] (last rows) bs] } [initR] levPairs
+
+# dfLcs returns the length of the longest common subsequence of a and b.
+dfLcs a b = let m = dfMatrix a b in last (last m)
+
+# ---------------------------------------------------------------- diff lines
+
+# dfBack backtracks the matrix from (i, j), producing tagged lines in
+# REVERSE order (dfDiffLines reverses the result). The base cases must
+# therefore also emit their runs reversed.
+dfBack m a b i j = if i == 0 then reverse [ "+" ++ b[k] | k <- 0..j - 1 ] else if j == 0 then reverse [ "-" ++ a[k] | k <- 0..i - 1 ] else if a[i - 1] == b[j - 1] then [ " " ++ a[i - 1] ] ++ dfBack m a b (i - 1) (j - 1) else if m[i][j - 1] >= m[i - 1][j] then [ "+" ++ b[j - 1] ] ++ dfBack m a b i (j - 1) else [ "-" ++ a[i - 1] ] ++ dfBack m a b (i - 1) j
+
+# dfDiffLines produces the tagged diff (common " x", removed "-x",
+# added "+x"), oldest change first.
+dfDiffLines a b = let m = dfMatrix a b; na = length (dfChars a); nb = length (dfChars b) in reverse (dfBack m (dfChars a) (dfChars b) na nb)
+
+# dfDiffStat returns [added, removed] counts for a diff.
+dfDiffStat a b = let ds = dfDiffLines a b in [length [x | x <- ds, x.substring(0, 1) == "+"], length [x | x <- ds, x.substring(0, 1) == "-"]]
+
+# ---------------------------------------------------------------- similarity
+
+# dfSimilarity is the Dice-style similarity 2*LCS/(|a|+|b|) in 0..1;
+# two empty inputs are identical (1.0).
+dfSimilarity a b = let total = length a + length b in if total == 0 then 1.0 else to_f (2 * dfLcs a b) / to_f total

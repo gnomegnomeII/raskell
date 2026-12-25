@@ -1,0 +1,71 @@
+module Csv
+
+# CSV parsing/encoding for Raskell (tag: csv).
+#
+# csvParse turns text into a list of rows (each a list of field strings),
+# honouring quoted fields (a field wrapped in "..." may contain commas),
+# "" escapes inside quoted fields, and both CRLF and LF line endings.
+# csvEncode is its inverse with proper quoting. Multi-line quoted fields
+# (a quoted field containing a raw newline) are NOT supported: parsing is
+# line-oriented by design.
+#
+# Every top-level name is prefixed with `csv`; all bodies are single-line
+# expressions (foldl state machine for the row parser).
+
+csvChars s = [c | c <- s]
+
+# ---------------------------------------------------------------- parsing
+
+# csvStep is one state of the row state machine. State:
+#   [fieldsRev, curField, quoteState]
+# quoteState: 0 = outside quotes, 1 = inside quotes,
+#             2 = just saw a closing quote (next " means an escaped "").
+csvStep st c = let fields = st[0]; cur = st[1]; q = st[2] in if q == 0 then (if c == "\"" then [fields, cur, 1] else if c == "," then [[cur] ++ fields, "", 0] else [fields, cur ++ c, 0]) else if q == 1 then (if c == "\"" then [fields, cur, 2] else [fields, cur ++ c, 1]) else (if c == "\"" then [fields, cur ++ "\"", 1] else if c == "," then [[cur] ++ fields, "", 0] else [fields, cur ++ c, 1])
+
+# csvFlush completes the final field of a row.
+csvFlush st = let fields = st[0]; cur = st[1] in reverse ([cur] ++ fields)
+
+# csvRowParse parses a single line (without its line terminator) into
+# fields. An empty line yields one empty field.
+csvRowParse line = csvFlush (foldl { |st, c| csvStep st c } [[], "", 0] (csvChars line))
+
+# csvParse splits CRLF/CR/LF, drops blank lines, and parses each row.
+csvParse text = [csvRowParse l | l <- (text.replace("\r\n", "\n").replace("\r", "\n")).split("\n"), strip l != ""]
+
+# ---------------------------------------------------------------- encoding
+
+# csvNeedsQuote: RFC 4180 fields are quoted when they contain a comma, a
+# double quote, or a newline.
+csvNeedsQuote f = f.index_of(",") >= 0 || f.index_of("\"") >= 0 || f.index_of("\n") >= 0 || f.index_of("\r") >= 0
+
+csvQuoteField f = "\"" ++ f.replace("\"", "\"\"") ++ "\""
+
+csvEncodeRow row = join "," [if csvNeedsQuote f then csvQuoteField f else f | f <- row]
+
+# csvEncode joins rows with newlines (no trailing newline).
+csvEncode rows = join("\n", [csvEncodeRow r | r <- rows])
+
+# ---------------------------------------------------------------- dicts
+
+# csvToDicts treats the first row as the header; extra/missing cells are
+# handled by zip (short rows simply lack those keys).
+csvToDicts [] = []
+
+csvToDicts [h, ...rowRest] = [dict_from (zip h r) | r <- rowRest]
+
+# csvFromDicts renders dicts (values stringified) under the given header,
+# prepending the header row. Missing keys become empty fields.
+csvFromDicts ds header = [header] ++ [[to_s d.get(k, "") | k <- header] | d <- ds]
+
+# ---------------------------------------------------------------- columns
+
+# csvColumns extracts column n (0-based) from every row; short rows get "".
+csvColumns rows n = [if length r > n then r[n] else "" | r <- rows]
+
+# csvIsIntCell: a clean run of digits (optionally with '-'), the only
+# inputs to_i parses identically on both engines.
+csvIsIntCell s = length s > 0 && length [c | c <- s, c in "0123456789" || c == "-"] == length s
+
+# csvSumColumn sums the integer values of a column, skipping cells that
+# are not clean integers (empty, decimal, text).
+csvSumColumn text colIdx = sum [to_i v | v <- csvColumns (csvParse text) colIdx, csvIsIntCell v]

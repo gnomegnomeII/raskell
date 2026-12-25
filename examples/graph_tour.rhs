@@ -1,0 +1,41 @@
+import ../stdlib/graph
+
+# A small town road network: undirected, weighted.
+
+roads = {}
+g = gAddEdge (gAddEdge (gAddEdge (gAddEdge (gAddEdge (gAddEdge roads "a" "b") "a" "c") "b" "d") "c" "d") "d" "e") "b" "e"
+
+puts (gNodes g)
+puts (gNeighbors g "b")
+puts (gBfs g "a")
+puts (gDfs g "a")
+puts (gDistances g "a")
+puts (gShortestPathHop g "a" "e")
+puts (gDegree g "b")
+puts (gComponents g)
+puts (gHasCycleUndir g)
+
+# Directed variant with a cycle.
+dir = gAddEdgeDir (gAddEdgeDir (gAddEdgeDir (gAddEdgeDir {} "x" "y") "y" "z") "z" "x") "x" "w"
+puts (gHasCycleDir dir)
+puts (gTopoSort dir)
+puts (gInDegree dir "x")
+puts (gOutDegree dir "x")
+
+# Weighted: Dijkstra and MSTs on the same network.
+weights = {
+  "a|b" => 4, "a|c" => 2, "b|d" => 3, "c|d" => 4,
+  "d|e" => 5, "b|e" => 10
+}
+puts (gDijkstra g weights "a")
+puts (gDijkstraPath g weights "a" "e")
+mstK = gKruskal (gNodes g) [["a", "b", 4], ["a", "c", 2], ["b", "d", 3], ["c", "d", 4], ["d", "e", 5]]
+puts mstK
+puts (gPrim g weights "a")
+
+# Bipartiteness and clustering.
+cycle4 = gAddEdge (gAddEdge (gAddEdge (gAddEdge {} "p" "q") "q" "r") "r" "s") "s" "p"
+puts (gIsBipartite cycle4)
+triangle = gAddEdge (gAddEdge (gAddEdge {} "u" "v") "v" "w") "w" "u"
+puts (gIsBipartite triangle)
+puts (gClusteringCoef g "d")

@@ -1,0 +1,118 @@
+42
+str
+20
+nil
+nil
+nil
+{"a"=>{"b"=>{"c"=>42, "d"=>"str"}, "0"=>10, "list"=>[10, 20, 30]}, "items"=>[{"name"=>"x", "qty"=>1}, {"name"=>"y", "qty"=>2}, {"name"=>"z", "qty"=>3}], "top"=>"leaf"}
+{"a"=>{"b"=>{"c"=>42, "d"=>"str"}, "0"=>10, "list"=>[10, 20, 30]}, "items"=>[{"name"=>"x", "qty"=>1}, {"name"=>"y", "qty"=>2}, {"name"=>"z", "qty"=>3}], "top"=>"leaf"}
+42
+leaf
+true
+false
+true
+changed
+leaf
+99
+42
+99
+20
+7
+nil
+nil
+nil
+42
+[10, 30]
+nil
+42
+leaf
+[10, 20, 30]
+["x", "y", "z"]
+[1, 2, 3]
+["x"]
+[10, 20, 30]
+[{"c"=>42, "d"=>"str"}, 10, [10, 20, 30]]
+[]
+[{"b"=>{"c"=>42, "d"=>"str"}, "0"=>10, "list"=>[10, 20, 30]}, [{"name"=>"x", "qty"=>1}, {"name"=>"y", "qty"=>2}, {"name"=>"z", "qty"=>3}], "leaf"]
+["a.b.c", "a.b.d", "a.0", "a.list.0", "a.list.1", "a.list.2", "items.0.name", "items.0.qty", "items.1.name", "items.1.qty", "items.2.name", "items.2.qty", "top"]
+[42, "str", 10, 10, 20, 30, "x", 1, "y", 2, "z", 3, "leaf"]
+["x.y.0", "x.y.1"]
+[1, 2]
+2
+9
+[["name", "qty", "note"], ["Smith, John", "3", "say \"hi\""], ["plain", "4", "x"]]
+["a", "b,c", "d"]
+["\"q\"", "z"]
+name,qty,note
+"Smith, John",3,"say ""hi"""
+plain,4,x
+[["name", "qty", "note"], ["Smith, John", "3", "say \"hi\""], ["plain", "4", "x"]]
+[{"name"=>"Smith, John", "qty"=>"3", "note"=>"say \"hi\""}, {"name"=>"plain", "qty"=>"4", "note"=>"x"}]
+[["name", "qty", "note"], ["Smith, John", "3", "say \"hi\""], ["plain", "4", "x"]]
+["qty", "3", "4"]
+30
+[["a", "b"], ["c", "d"]]
+"has,comma","he""x"
+["single"]
+[["onlyone"]]
+[]
+[["h1", "h2"]]
+["", ""]
+5
+
+{""=>{"preamble"=>"1"}, "server"=>{"host"=>"example.com", "port"=>"8080"}, "db"=>{"user"=>"admin"}}
+example.com
+nil
+true
+false
+["", "server", "db"]
+https
+example.com
+preamble=1
+[server]
+host=example.com
+port=8080
+proto=https
+[db]
+user=admin
+{""=>{"preamble"=>"1"}, "server"=>{"host"=>"example.com", "port"=>"8080", "proto"=>"https"}, "db"=>{"user"=>"admin"}}
+true
+{}
+true
+false
+v
+[]
+Hello World!
+Hi  end
+n=42 f=true
+strict World
+strict 42
+[a][b][c]
+xy
+YES
+
+
+&lt;b&gt;Hi &amp; &#39;bye&#39;&lt;/b&gt;
+<ul><li>a</li><li>b</li><li>c</li></ul>on World
+done
+[a][b][c]
+[]
+[no tokens here]
+[]
+(solo)!
+err: tpl: missing variable nope
+2
+0
+0
+[" alpha", "-beta", "+delta", " gamma", "+eps"]
+[2, 1]
+0.5714
+1.0000
+[" same"]
+["+new1", "+new2"]
+[" drop1", " drop2", "+add3"]
+3
+[0, 0]
+[" x", " y"]
+1.0000
+0

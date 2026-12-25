@@ -124,7 +124,7 @@ static int rs_no_in_flag = 0;
 static int rs_let_depth = 0;
 
 static int in_suppressed(void) {
-  return rs_no_in_flag > 0 && rs_no_in_flag >= rs_let_depth;
+  return rs_no_in_flag > 0;
 }
 
 static void push_no_in(void) { rs_no_in_flag++; }
@@ -1906,6 +1906,12 @@ static Node *parse_mul(int cmd) {
 }
 
 static Node *parse_unary(int cmd) {
+  if (at_ident("not")) {
+    next_tok();
+    Node *n = node_new(EX_NOT);
+    add_kid(n, parse_unary(cmd));
+    return n;
+  }
   if (eat_op("-")) {
     Node *n = node_new(EX_NEG);
     add_kid(n, parse_unary(cmd));
@@ -2010,8 +2016,11 @@ static int token_is_block_start(void) {
   return result;
 }
 
+static int pf_no_trailing = 0;
+
 static Node *with_trailing_block(Node *node) {
   if (!at_punct('{') || !token_is_block_start()) return node;
+  if (pf_no_trailing && node->kind != EX_METHOD) return node;
   Node *block = parse_block_expr();
   if (node->kind == EX_METHOD || node->kind == EX_CALL) {
     add_kid(node, block);
@@ -2114,6 +2123,7 @@ static Node *postfix_loop(Node *node) {
       continue;
     }
     if (tok_is_punct(t, '{') && token_is_block_start()) {
+      if (pf_no_trailing && node->kind != EX_METHOD) break;
       Node *block = parse_block_expr();
       if (node->kind == EX_METHOD) add_kid(node, block);
       else {
@@ -2164,12 +2174,22 @@ static Node *parse_app(int cmd) {
       (void)cmd;
       continue;
     }
-    Node *arg = parse_postfix_expr();
-    args = prealloc(args, sizeof(Node *) * (nargs + 1));
-    args[nargs++] = arg;
+    {
+      int saved_nb = pf_no_trailing;
+      Node *arg;
+      pf_no_trailing = 1;
+      arg = parse_postfix_expr();
+      pf_no_trailing = saved_nb;
+      args = prealloc(args, sizeof(Node *) * (nargs + 1));
+      args[nargs++] = arg;
+    }
     if (cmd && callable_form(f) && eat_punct(',')) {
       skip_seps();
-      Node *arg2 = parse_postfix_expr();
+      int saved_nb2 = pf_no_trailing;
+      Node *arg2;
+      pf_no_trailing = 1;
+      arg2 = parse_postfix_expr();
+      pf_no_trailing = saved_nb2;
       args = prealloc(args, sizeof(Node *) * (nargs + 1));
       args[nargs++] = arg2;
     }
@@ -2518,6 +2538,11 @@ static Node *parse_block_expr(void) {
 
 static Node *parse_brace_atom(void) {
   Token *second = cur_pos + 1 < cur_tokens->len ? &cur_tokens->items[cur_pos + 1] : peek();
+  if (second->kind == TK_PUNCT && second->text[0] == '}') {
+    next_tok();
+    next_tok();
+    return make_dict_node();
+  }
   if (tok_is_op(second, "..")) return parse_record_update();
   if (looks_dict_comp()) return parse_dict_comp();
   int saved = cur_pos;
@@ -2646,6 +2671,7 @@ static int try_top_func_def(Bind **out) {
 
 static TopDecl parse_top_decl(void) {
   TopDecl decl;
+  decl.unit = 0;
   memset(&decl, 0, sizeof(decl));
   for (;;) {
     skip_seps();

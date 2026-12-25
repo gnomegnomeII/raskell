@@ -1,0 +1,40 @@
+true
+true
+5
+0
+{"some"=>6}
+nil
+{"some"=>4}
+{"some"=>4}
+nil
+[9]
+nil
+{"some"=>7}
+{"some"=>[1, 2]}
+nil
+{"some"=>[1, 2]}
+nil
+{"some"=>5}
+nil
+{"some"=>1}
+nil
+{"some"=>1}
+nil
+nil
+{"some"=>5}
+{"some"=>11}
+nil
+true
+true
+{"ok"=>true, "value"=>4}
+{"ok"=>false, "error"=>"e"}
+{"ok"=>true, "value"=>6}
+{"ok"=>false, "error"=>"bad!"}
+5
+0
+{"ok"=>false, "error"=>"none"}
+{"some"=>4}
+{"ok"=>true, "value"=>[1, 2]}
+{"ok"=>false, "error"=>"x"}
+{"oks"=>[1, 2], "errs"=>["a"]}
+{"ok"=>true, "value"=>7}

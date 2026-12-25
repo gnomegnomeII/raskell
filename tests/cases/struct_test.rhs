@@ -1,0 +1,157 @@
+import ../../stdlib/struct
+
+# ---- binary min-heap ----
+
+h0 = heapNew
+puts (heapSize h0)
+puts (heapIsEmpty h0)
+puts (heapPeek h0)
+h1 = heapPush h0 5
+h2 = heapPush h1 3
+h3 = heapPush h2 8
+h4 = heapPush h3 1
+puts (heapSize h4)
+puts (heapPeek h4)
+puts (heapSize (heapPop h4))
+puts (heapPeek (heapPop h4))
+puts (heapSortedList [5, 3, 8, 1, 9, 2])
+puts (heapSortedList [])
+puts (heapSortedList [7])
+puts (heapSortedList [4, 4, 2, 2])
+puts (heapSortedList [9, 8, 7, 6, 5, 4, 3, 2, 1])
+puts (heapPeek (heapFromList [9, 4]))
+puts (heapSize (heapFromList [9, 4]))
+puts (heapPop heapNew)
+
+# ---- LRU cache ----
+
+c0 = lruNew 2
+puts (lruSize c0)
+puts (lruKeys c0)
+c1 = lruPut c0 "a" 1
+c2 = lruPut c1 "b" 2
+puts (lruKeys c2)
+puts (lruSize c2)
+g1 = lruGet c2 "a"
+puts (g1["val"])
+puts (lruKeys g1["cache"])
+g2 = lruGet c2 "z"
+puts (g2["val"])
+puts (lruKeys g2["cache"])
+c3 = lruPut g1["cache"] "c" 3
+puts (lruKeys c3)
+puts (lruSize c3)
+g3 = lruGet c3 "b"
+puts (g3["val"])
+c4 = lruPut c2 "a" 9
+g4 = lruGet c4 "a"
+puts (g4["val"])
+puts (lruKeys c4)
+
+# ---- union-find ----
+
+u = ufNew 6
+u1 = ufUnion u 0 1
+u2 = ufUnion u1 1 2
+u3 = ufUnion u2 3 4
+puts (ufFind u3 0)
+puts (ufFind u3 2)
+puts (ufFind u3 4)
+puts (ufConnected u3 0 2)
+puts (ufConnected u3 0 3)
+puts (ufGroups u3)
+u4 = ufUnion u3 2 5
+puts (ufGroups u4)
+puts (ufConnected u4 0 5)
+puts (ufGroups (ufNew 3))
+
+# ---- trie ----
+
+t0 = trieInsert trieNew "car"
+t1 = trieInsert t0 "card"
+t2 = trieInsert t1 "dog"
+t3 = trieInsert t2 "do"
+puts (trieContains t3 "car")
+puts (trieContains t3 "card")
+puts (trieContains t3 "ca")
+puts (trieContains t3 "dog")
+puts (trieContains t3 "do")
+puts (trieContains t3 "x")
+puts (trieStartsWith t3 "car")
+puts (trieStartsWith t3 "d")
+puts (trieStartsWith t3 "do")
+puts (trieStartsWith t3 "z")
+puts (trieStartsWith t3 "")
+puts (trieContains trieNew "a")
+puts (trieStartsWith trieNew "")
+
+# ---- binary search tree ----
+
+b0 = bstInsert bstNew 5
+b1 = bstInsert b0 3
+b2 = bstInsert b1 8
+b3 = bstInsert b2 1
+b4 = bstInsert b3 4
+b5 = bstInsert b4 7
+b6 = bstInsert b5 9
+puts (bstContains b6 4)
+puts (bstContains b6 6)
+puts (bstMin b6)
+puts (bstMax b6)
+puts (bstToList b6)
+puts (bstSize b6)
+puts (bstHeight b6)
+puts (bstSize (bstInsert b6 4))
+puts (bstToList bstNew)
+puts (bstSize bstNew)
+puts (bstContains bstNew 1)
+puts (bstMin (bstInsert bstNew 3))
+
+# ---- bitset ----
+
+bs0 = bitNew 8
+b1 = bitSet bs0 1
+b2 = bitSet b1 3
+b3 = bitSet b2 7
+puts (bitCount b3)
+puts (bitTest b3 1)
+puts (bitTest b3 4)
+b4 = bitFlip b3 3
+puts (bitCount b4)
+puts (bitTest b4 3)
+b5 = bitFlip b4 3
+puts (bitCount b5)
+b6 = bitClear b5 1
+puts (bitCount b6)
+puts (bitTest b6 1)
+puts (bitCount (bitNew 4))
+puts (bitNew 3)
+puts (bitNew 0)
+
+# ---- ring deque ----
+
+d0 = dqNew 4
+puts (dqSize d0)
+puts (dqToList d0)
+d1 = dqPushRight d0 1
+d2 = dqPushRight d1 2
+d3 = dqPushLeft d2 0
+puts (dqToList d3)
+puts (dqSize d3)
+p1 = dqPopLeft d3
+puts (p1["val"])
+puts (dqToList p1["dq"])
+p2 = dqPopRight p1["dq"]
+puts (p2["val"])
+puts (dqToList p2["dq"])
+p3 = dqPopLeft p2["dq"]
+puts (p3["val"])
+puts (dqToList p3["dq"])
+p4 = dqPopLeft p3["dq"]
+puts (p4["val"])
+puts (dqSize p4["dq"])
+d5 = dqPushRight (dqPushRight (dqPushRight (dqNew 2) 1) 2) 3
+puts (dqToList d5)
+puts (dqSize d5)
+d6 = dqPushLeft (dqPushLeft (dqNew 3) 1) 2
+puts (dqToList d6)

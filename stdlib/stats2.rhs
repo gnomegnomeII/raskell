@@ -1,0 +1,250 @@
+module Stats2
+
+# Second-batch statistics helpers, written to complement stdlib/stats
+# without touching it. Everything is single-line-bodied and pure so the
+# GHC VM and the native C compiler produce identical results. The log
+# and exp functions are hand-rolled series (the language has no builtins
+# for them), using exact power-of-two reduction so both engines agree
+# bit for bit.
+
+# ---------------------------------------------------------------------------
+# constants and hand-rolled exp/ln
+# ---------------------------------------------------------------------------
+
+st2Ln2 = 0.6931471805599453
+
+st2Pi = 3.141592653589793
+
+st2Sqrt2 = sqrt 2.0
+
+st2Sqrt2Pi = sqrt (2.0 * st2Pi)
+
+# ln(x) = 2*atanh((m-1)/(m+1)) + k*ln(2) where x = m*2^k, m in [0.5, 2).
+# Scaling by powers of two is exact in binary floating point, and the
+# atanh series converges quickly for |t| <= 1/3.
+st2Ln x = st2LnGo x 0
+
+st2LnGo x k | x >= 0.5 && x < 2.0 = st2Atanh ((x - 1.0) / (x + 1.0)) + k * st2Ln2 | x >= 2.0 = st2LnGo (x / 2.0) (k + 1) | otherwise = st2LnGo (x * 2.0) (k - 1)
+
+st2Atanh t = 2.0 * st2AtanhGo t (t * t) 0.0 0 30
+
+st2AtanhGo term t2 acc n limit | n >= limit = acc | otherwise = st2AtanhGo (term * t2 * to_f (2 * n + 1) / to_f (2 * n + 3)) t2 (acc + term) (n + 1) limit
+
+# exp(x) = exp(r) * 2^k with r = x - k*ln(2), |r| <= ln(2)/2.
+st2Exp x = st2ExpReduce x (floor (x / st2Ln2 + 0.5))
+
+st2ExpReduce x k = let r = x - k * st2Ln2 in st2ExpSeries r * st2Pow2 k
+
+st2ExpSeries r = st2ExpSum 1.0 r 0.0 0 22
+
+st2ExpSum term r acc n limit | n >= limit = acc | otherwise = st2ExpSum (term * r / to_f (n + 1)) r (acc + term) (n + 1) limit
+
+# 2^k for an integer k by repeated doubling/halving.
+st2Pow2 k = st2Pow2Go 1.0 k
+
+st2Pow2Go acc 0 = acc
+
+st2Pow2Go acc k = st2Pow2Go (if k > 0 then acc * 2.0 else acc / 2.0) (if k > 0 then k - 1 else k + 1)
+
+# base^e for a float base and a non-negative integer exponent.
+st2Ipow b e = st2IpowGo 1.0 b e
+
+st2IpowGo acc b 0 = acc
+
+st2IpowGo acc b e = st2IpowGo (acc * b) b (e - 1)
+
+# ---------------------------------------------------------------------------
+# basic descriptive statistics
+# ---------------------------------------------------------------------------
+
+st2MeanF xs = to_f (sum xs) / to_f (length xs)
+
+# Sample variance (n - 1 denominator); 0.0 for fewer than two points.
+st2VarS xs = let m = st2MeanF xs; n = length xs in if n < 2 then 0.0 else to_f (sum [(x - m) * (x - m) | x <- xs]) / to_f (n - 1)
+
+# Population variance (n denominator).
+st2VarP xs = let m = st2MeanF xs; n = length xs in if n == 0 then 0.0 else to_f (sum [(x - m) * (x - m) | x <- xs]) / to_f n
+
+st2SdS xs = sqrt (st2VarS xs)
+
+st2SdP xs = sqrt (st2VarP xs)
+
+# Standard error of the mean.
+st2Stderr xs = let n = length xs in if n < 2 then 0.0 else st2SdS xs / sqrt (to_f n)
+
+# Median of an unsorted list (interpolated like st2Percentile 0.5).
+st2Median xs = st2Percentile 0.5 (sort xs)
+
+# Most frequent value; ties broken toward the smallest value.
+st2Mode xs | length xs == 0 = nil | otherwise = st2ModeGo (st2SortUniq xs) xs (head (st2SortUniq xs)) (st2CountL (head (st2SortUniq xs)) xs)
+
+st2ModeGo [] _ best _ = best
+
+st2ModeGo [v, ...rest] xs best bestC = let n = st2CountL v xs in if n > bestC then st2ModeGo rest xs v n else st2ModeGo rest xs best bestC
+
+st2CountL v xs = length [x | x <- xs, x == v]
+
+st2SortUniq xs = st2Dedup (sort xs)
+
+st2Dedup [] = []
+
+st2Dedup [x] = [x]
+
+st2Dedup [x, y, ...rest] = if y == x then st2Dedup ([y] ++ rest) else [x] ++ st2Dedup ([y] ++ rest)
+
+# Min/max spread and midrange.
+st2Range xs = max_list xs - min_list xs
+
+st2Midrange xs = (to_f (min_list xs) + to_f (max_list xs)) / 2.0
+
+# Mean absolute deviation from the mean.
+st2MeanAbsDev xs = let m = st2MeanF xs in to_f (sum [abs (x - m) | x <- xs]) / to_f (length xs)
+
+# Coefficient of variation (sample sd over mean); 0.0 for a zero mean.
+st2CoeffVar xs = let m = st2MeanF xs in if m == 0.0 then 0.0 else st2SdS xs / abs m
+
+# Harmonic and geometric means (geometric uses the hand-rolled exp/ln).
+st2HarmonicMean xs = to_f (length xs) / to_f (sum [1.0 / x | x <- xs])
+
+st2GeometricMean xs = st2Exp (sum [st2Ln x | x <- xs] / to_f (length xs))
+
+# First differences of a series.
+st2Diff xs | length xs < 2 = [] | otherwise = [xs[i + 1] - xs[i] | i <- 0..length xs - 2]
+
+# Running sums of a series.
+st2CumSum xs = st2CumGo xs 0.0 []
+
+st2CumGo [] _ acc = reverse acc
+
+st2CumGo [x, ...rest] run acc = st2CumGo rest (run + to_f x) (acc ++ [run + to_f x])
+
+# Min-max scaling to [0, 1]; flat input maps to zeros.
+st2MinMax xs = let lo = min_list xs; hi = max_list xs in if hi == lo then [0.0 | _ <- xs] else [to_f (x - lo) / to_f (hi - lo) | x <- xs]
+
+# ---------------------------------------------------------------------------
+# distributions
+# ---------------------------------------------------------------------------
+
+# Binomial coefficient via the exact multiplicative formula (integer
+# division is exact at every step).
+st2Choose n k | k < 0 || k > n = 0 | otherwise = st2ChooseGo 1 n k 1
+
+st2ChooseGo acc n k i | i > k = acc | otherwise = st2ChooseGo (acc * (n - k + i) / i) n k (i + 1)
+
+# P(X = k) for X ~ Binomial(n, p); uses only exact multiplications so
+# both engines agree bit for bit.
+st2BinomialPmf n k p = to_f (st2Choose n k) * st2Ipow p k * st2Ipow (1.0 - p) (n - k)
+
+# P(X <= k) by summing the pmf (k is small on purpose).
+st2BinomialCdfSmall n k p = sum [st2BinomialPmf n i p | i <- 0..k]
+
+# Normal pdf with hand-rolled exp.
+st2NormalPdf x mu sigma = let z = (x - mu) / sigma in st2Exp (0.0 - 0.5 * z * z) / (sigma * st2Sqrt2Pi)
+
+# erf via the Abramowitz-Stegun 7.1.26 approximation (|error| < 1.5e-7).
+st2Erf x = if x >= 0.0 then st2ErfPos x else 0.0 - st2ErfPos (0.0 - x)
+
+st2ErfPos x = let t = 1.0 / (1.0 + 0.3275911 * x); poly = 0.254829592 * t - 0.284496736 * t * t + 1.421413741 * t * t * t - 1.453152027 * t * t * t * t + 1.061405429 * t * t * t * t * t in 1.0 - poly * st2Exp (0.0 - x * x)
+
+# Normal cdf through erf.
+st2NormalCdf x mu sigma = 0.5 * (1.0 + st2Erf ((x - mu) / (sigma * st2Sqrt2)))
+
+# Bernoulli pmf at k in {0, 1}.
+st2Bernoulli k p = if k == 1 then p else 1.0 - p
+
+# Poisson pmf: e^-lambda * lambda^k / k! (exact integer factorial).
+st2PoissonPmf k lambda = st2Exp (0.0 - lambda) * st2Ipow lambda k / to_f (st2Fact k)
+
+# Factorial via foldl so deep calls stay flat.
+st2Fact n = foldl { |a, i| a * i } 1 [i | i <- 1..n]
+
+# Poisson cdf by summing pmf terms (k small on purpose).
+st2PoissonCdfSmall k lambda = sum [st2PoissonPmf i lambda | i <- 0..k]
+
+# Geometric pmf: first success on trial k (k >= 1), P = (1-p)^(k-1) * p.
+st2GeometricPmf k p = if k < 1 then 0.0 else st2Ipow (1.0 - p) (k - 1) * p
+
+# Mean and standard deviation of Binomial(n, p).
+st2BinomialMean n p = to_f n * p
+
+st2BinomialSd n p = sqrt (to_f n * p * (1.0 - p))
+
+# Several percentiles of a sorted list at once.
+st2Quantiles ps sorted = [st2Percentile p sorted | p <- ps]
+
+# Uniform pdf on [lo, hi].
+st2UniformPdf x lo hi = if x >= lo && x <= hi then 1.0 / (hi - lo) else 0.0
+
+# Exponential pdf with rate lambda.
+st2ExponentialPdf x lambda = if x < 0.0 then 0.0 else lambda * st2Exp (0.0 - lambda * x)
+
+# ---------------------------------------------------------------------------
+# two-sample and association statistics
+# ---------------------------------------------------------------------------
+
+# Welch t statistic for two samples (unequal variances assumed).
+st2TTest a b = let ma = st2MeanF a; mb = st2MeanF b; va = st2VarS a; vb = st2VarS b; na = length a; nb = length b in (ma - mb) / sqrt (va / to_f na + vb / to_f nb)
+
+# Pearson chi-square statistic over aligned observed/expected counts.
+st2ChiSquare observed expected = sum [(o - e) * (o - e) / e | [o, e] <- zip observed expected]
+
+# Sample covariance (n - 1 denominator).
+st2Covariance xs ys = let mx = st2MeanF xs; my = st2MeanF ys; n = length xs in if n < 2 then 0.0 else to_f (sum [(x - mx) * (y - my) | [x, y] <- zip xs ys]) / to_f (n - 1)
+
+# Pearson correlation; identical for sample or population denominators.
+st2Pearson xs ys = st2Covariance xs ys / (st2SdS xs * st2SdS ys)
+
+# ---------------------------------------------------------------------------
+# quantiles, fences, shape
+# ---------------------------------------------------------------------------
+
+# Linear-interpolated percentile of a sorted list; p in [0, 1].
+st2Percentile p sorted | length sorted == 0 = 0.0 | otherwise = let n = length sorted; idx = p * to_f (n - 1); lo = floor idx; hi = ceil idx; frac = idx - to_f lo in sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+
+st2Q1 sorted = st2Percentile 0.25 sorted
+
+st2Q3 sorted = st2Percentile 0.75 sorted
+
+st2Iqr sorted = st2Q3 sorted - st2Q1 sorted
+
+# Tukey fences: values outside [q1 - 1.5*iqr, q3 + 1.5*iqr] are outliers.
+st2OutliersFence xs = let s = sort xs; iqr = st2Iqr s; q1 = st2Q1 s; q3 = st2Q3 s in {"lo" => q1 - 1.5 * iqr, "hi" => q3 + 1.5 * iqr}
+
+st2Outliers xs = let f = st2OutliersFence xs in [x | x <- xs, x < f["lo"] || x > f["hi"]]
+
+# Standardized scores; all zeros when the sample has no spread.
+st2ZScores xs = let m = st2MeanF xs; s = st2SdS xs in if s == 0.0 then [0.0 | _ <- xs] else [(x - m) / s | x <- xs]
+
+# Third standardized moment (population skewness).
+st2Skewness xs = let m = st2MeanF xs; s = st2SdP xs; n = length xs in if s == 0.0 || n == 0 then 0.0 else to_f (sum [st2Ipow ((x - m) / s) 3 | x <- xs]) / to_f n
+
+# Fourth standardized moment minus 3 (excess population kurtosis).
+st2Kurtosis xs = let m = st2MeanF xs; s = st2SdP xs; n = length xs in if s == 0.0 || n == 0 then 0.0 else to_f (sum [st2Ipow ((x - m) / s) 4 | x <- xs]) / to_f n - 3.0
+
+# ---------------------------------------------------------------------------
+# seeded sampling helpers (same LCG as stdlib/random)
+# ---------------------------------------------------------------------------
+
+st2Lcg seed = (seed * 6364136223846793005 + 1442695040888963407) % 4611686018427387904
+
+# Uniform in [0, 1) from a seed (the seed is advanced by the caller).
+st2Unit seed = to_f (st2Lcg seed) / 4611686018427387904.0
+
+# Mean of n seeded uniform samples; iterated with foldl, not recursion.
+st2SampleMean seed n | n <= 0 = 0.0 | otherwise = let fin = foldl { |st, i| [st2Lcg st[0], st[1] + st2Unit st[0]] } [seed, 0.0] [i | i <- 0..n - 1] in fin[1] / to_f n
+
+# One bootstrap step: advance the seed, resample one element, accumulate.
+st2BtStep xs n st = [st2Lcg st[0], st[1] + to_f xs[(st2Lcg st[0]) % n]]
+
+# Bootstrap mean: iters resamples with replacement, seeded.
+st2BootstrapMean xs iters seed | iters <= 0 || length xs == 0 = 0.0 | otherwise = let n = length xs; fin = foldl { |st, i| st2BtStep xs n st } [seed, 0.0] [i | i <- 0..iters - 1] in fin[1] / to_f iters
+
+# Simple moving average with window k; [] when the series is too short.
+st2Ma k xs | length xs < k = [] | otherwise = [st2MeanF (take k xs)] ++ st2Ma k (drop 1 xs)
+
+# Exponential moving average; the first output equals the first input.
+st2Ema alpha xs | length xs == 0 = [] | otherwise = st2EmaGo alpha xs (head xs) []
+
+st2EmaGo alpha [] prev acc = acc
+
+st2EmaGo alpha [x, ...rest] prev acc = st2EmaGo alpha rest (alpha * x + (1.0 - alpha) * prev) (acc ++ [alpha * x + (1.0 - alpha) * prev])

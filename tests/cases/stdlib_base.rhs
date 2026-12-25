@@ -1,0 +1,40 @@
+import ../../stdlib/term
+import ../../stdlib/random
+import ../../stdlib/binary
+
+puts (fgRed "hi").length
+puts (bgBlue "x").length
+puts (colorBar 3).length
+puts (bar "disk" 7 10 10).length
+puts (numbered ["a", "b"]).length
+puts (moveTo 3 7).length
+puts (clearScreen).length
+
+puts (advance 42)
+puts (randInt 42 1 100)
+puts (dice 42 2 6)
+puts (shuffle 7 [1, 2, 3, 4, 5])
+puts (choice 3 [10, 20, 30])
+puts (floats 1 3)
+puts (ints 9 3 1 6)
+
+puts (putU32 305419896)
+puts (u32 (putU32 305419896) 0)
+puts (putU16 7)
+puts (u16 (putU16 7) 0)
+puts (putI16 (0 - 5))
+puts (i16 (putI16 (0 - 5)) 0)
+puts (putBeU32 305419896)
+puts (beU32 (putBeU32 258) 0)
+puts (u24 [1, 2, 3] 0)
+puts (putU24 65793)
+puts (u64 (putU64 4294967296) 0)
+puts (fromStr "hi")
+puts (toStr (fromStr "hi"))
+framed = frameBytes (fromStr "hi")
+puts framed
+puts (toStr (unframeBytes framed)[0])
+puts (joinBytes [[1], [2, 3]])
+puts (hexDump (fromStr "hello"))
+puts (mask8 300)
+puts (byteAt (putU16 7) 1)
