@@ -1,0 +1,51 @@
+12
+12
+tap7
+7
+[5, 8]
+3
+16
+12
+42
+2
+1
+5
+5
+5
+5
+tr: 5
+5
+true
+expected 2 got 1
+false
+10
+11
+true
+Counter
+true
+false
+false
+true
+false
+false
+init,n,inc,valid?
+base
+child
+Base
+
+true
+true
+true
+false
+true
+rex
+...
+name,name=,speak
+
+true
+true
+false
+bob
+hi bob
+5
+10

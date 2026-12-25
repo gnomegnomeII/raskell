@@ -1,0 +1,13 @@
+module Dyn
+
+is_class? x = type_of(x) == "Dict" && x["__class"] == true
+is_object? x = !(type_of(x) in ["Int", "Float", "Bool", "String", "Symbol", "List", "Dict", "Function", "Cell", "Nil"])
+class_name_of obj = if is_object?(obj) then let s = to_s(obj) in substring(s, 1, length(s) - 9) else throw "class_name_of expects an object"
+dyn_class name methods = dict_from([["__class", true], ["__name", name]] ++ methods)
+dyn_class_extends name parent methods = dict_from([["__class", true], ["__name", name], ["__parent", parent]] ++ methods)
+with_methods d methods = dict_from(to_a(d) ++ methods)
+class_methods cls = [k | [k, v] <- to_a(cls), k.to_s() != "__class", k.to_s() != "__name", k.to_s() != "__parent"]
+parent_class cls = cls["__parent"]
+class_ancestors cls = if type_of(parent_class(cls)) == "Nil" then [] else let p = parent_class(cls) in [p.class_name()] ++ class_ancestors(p)
+class_has_method? cls name = cls[name] != nil || classHasParent? cls name
+classHasParent? cls name = let p = parent_class(cls) in type_of(p) != "Nil" && (p[name] != nil || classHasParent? p name)

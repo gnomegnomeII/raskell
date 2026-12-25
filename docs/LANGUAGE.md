@@ -702,3 +702,85 @@ sqlite3, OpenSSL) are linked per target.
 
 The editor setups, the language server's capabilities, and the web IDE are
 described in [EDITORS.md](EDITORS.md).
+
+## Block Composition & Dynamic Ergonomics
+
+### Prelude: composition helpers
+
+A `{ ... }` block in expression position is a closure value: it is passed
+to higher-order functions rather than executed in place. The helpers below
+wrap that convention into point-free composition:
+
+- `pipe f g` — left-to-right composition: `(pipe f g) x` is `g (f x)`.
+  (`compose` remains right-to-left.)
+- `pipe2 f g x` — the same composition applied directly: `g (f x)`.
+- `tap f x` — evaluate `f x` for its effect, then return `x`.
+- `juxt f g x` — `[f x, g x]`.
+- `applyN f n x` — apply `f` to `x` exactly `n` times (`n >= 0`).
+- `twice f` — `{ |x| f (f x) }`; call as `((twice f) x)`.
+- `once x` — alias for `identity`.
+- `ifNot p a b` — `b` when `p`, otherwise `a`.
+- `applyIf p f x` — when `p`, evaluate `f x` and return `x`; otherwise
+  return `x` without calling `f`.
+- `applyUnless p f x` — inverse of `applyIf`: `f x` runs only when `p`
+  is false.
+
+`when` and `unless` are reserved keywords, hence the `applyIf` /
+`applyUnless` names; `flip` already covers argument flipping. `trace` and
+`assertEq` are implemented with `let` bindings so their side effects run
+before the value is returned.
+
+```haskell
+dbl = { |x| x * 2 }
+puts ((pipe inc dbl) 5)          # 12
+puts (tap { |v| puts v } 7)      # prints 7, yields 7
+puts (juxt inc dbl 4)            # [5, 8]
+puts (applyN dbl 4 1)            # 16
+puts ((twice inc) 10)            # 12
+puts (applyIf false inc 5)       # 5, inc not called
+```
+
+### Package `dyn`: classes at runtime
+
+`stdlib/dyn.rhs` exposes the class machinery to Raskell-level code. A
+class is a dict with `__class => true`; instances are created with
+`cls.new(args)` and an `init` method runs on creation. Methods receive
+`self` as their first argument and reach fields through
+`self.__field_x()` / `self.__setfield_x(v)`.
+
+- `is_class?(x)` — true when `x` is a class dict.
+- `is_object?(x)` — true for class instances.
+- `class_name_of(obj)` — the instance's immediate class name
+  (`"Point"`); throws for non-instances. It does not walk the ancestor
+  chain.
+- `dyn_class(name, methods)` — build a class from `[name, block]` pairs.
+- `dyn_class_extends(name, parent, methods)` — same, with a superclass;
+  method lookup walks `__parent`.
+- `with_methods(d, methods)` — a dict record extended with block entries;
+  `d.field` reads fields and `f = d.method` fetches a block to call.
+- `class_methods(cls)` — the class's own method and attribute names
+  (excluding `__class`, `__name`, `__parent`), in definition order.
+- `parent_class(cls)` — the superclass dict, or `nil`.
+- `class_ancestors(cls)` — ancestor class names, nearest first.
+- `class_has_method?(cls, name)` — whether the class or any ancestor
+  defines `name`.
+
+```haskell
+import ../stdlib/dyn
+
+counterCls = dyn_class("Counter", [["init", { |self, v| self.__setfield_n(v) }], ["n", { |self| self.__field_n() }], ["inc", { |self| self.__setfield_n(self.__field_n() + 1) }]])
+c = counterCls.new(10)
+c.inc()
+puts c.n()                        # 11
+puts class_name_of(c)             # Counter
+cm = class_methods(counterCls)
+puts cm.join(",")                 # init,n,inc
+
+baseCls = dyn_class("Base", [["who", { |self| "base" }]])
+childCls = dyn_class_extends("Child", baseCls, [["who2", { |self| "child" }]])
+ch = childCls.new()
+puts ch.who()                     # base
+ac = class_ancestors(childCls)
+puts ac.join(",")                 # Base
+puts (class_has_method?(childCls, "who"))    # true
+```

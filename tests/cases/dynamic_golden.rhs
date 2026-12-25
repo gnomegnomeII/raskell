@@ -1,0 +1,81 @@
+import ../../stdlib/dyn
+
+plus1 = { |x| x + 1 }
+dbl = { |x| x * 2 }
+
+puts ((pipe plus1 dbl) 5)
+puts (pipe2 plus1 dbl 5)
+puts (tap { |v| puts "tap#{v}" } 7)
+puts (juxt plus1 dbl 4)
+puts (applyN plus1 3 0)
+puts (applyN dbl 4 1)
+puts ((twice plus1) 10)
+puts (once 42)
+puts (ifNot true 1 2)
+puts (ifNot false 1 2)
+puts (applyIf true plus1 5)
+puts (applyIf false plus1 5)
+puts (applyUnless true plus1 5)
+puts (applyUnless false plus1 5)
+puts (trace "tr" 5)
+puts (assertEq 1 1)
+puts (assertEq 1 2)
+
+counterCls = dyn_class("Counter", [["init", { |self, v| self.__setfield_n(v) }], ["n", { |self| self.__field_n() }], ["inc", { |self| self.__setfield_n(self.__field_n() + 1) }], ["valid?", { |self| self.__field_n() > 0 }]])
+c = counterCls.new(10)
+puts c.n()
+c.inc()
+puts c.n()
+puts c.valid?()
+puts class_name_of(c)
+puts is_object?(c)
+puts is_object?(5)
+puts is_object?("s")
+puts is_class?(counterCls)
+puts is_class?(5)
+plain = {a: 1}
+puts is_class?(plain)
+cm = class_methods(counterCls)
+puts cm.join(",")
+
+baseCls = dyn_class("Base", [["who", { |self| "base" }]])
+childCls = dyn_class_extends("Child", baseCls, [["who2", { |self| "child" }]])
+ch = childCls.new()
+puts ch.who()
+puts ch.who2()
+ac = class_ancestors(childCls)
+puts ac.join(",")
+ab = class_ancestors(baseCls)
+puts ab.join(",")
+puts (parent_class(childCls) == baseCls)
+puts (class_has_method?(childCls, "who"))
+puts (class_has_method?(childCls, "who2"))
+puts (class_has_method?(childCls, "nope"))
+puts (class_has_method?(baseCls, "who"))
+
+class Animal
+  attr name
+  def speak
+    "..."
+  end
+end
+a = Animal.new()
+a.name = "rex"
+puts a.name
+puts a.speak()
+am = class_methods(Animal)
+puts am.join(",")
+aa = class_ancestors(Animal)
+puts aa.join(",")
+puts (class_has_method?(Animal, "speak"))
+puts (class_has_method?(Animal, "name"))
+puts (class_has_method?(Animal, "speek"))
+
+rec = { name: "bob", greet: { |who| "hi #{who}" } }
+puts rec.name
+g = rec.greet
+puts g("bob")
+o = with_methods({ n: 5 }, [["double", { |self| self.n * 2 }]])
+puts o.n
+f = o.double
+puts f(o)
