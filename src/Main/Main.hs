@@ -58,7 +58,8 @@ usage = unlines
   , "  raskell stats <file.rhs|file.rk>      print AST statistics"
   , "  raskell lint <file.rhs|file.rk>       run static checks"
   , "  raskell build <file.rhs|file.rk>      produce file.ro"
-  , "  raskell --link <file.ro> [...]        link .ro files into .exe"
+  , "  raskell --link <file.ro> [...]        link .ro files into .exe (encrypted by default)"
+  , "      --link options: --key <k> (run with RASK_EXE_KEY=<k>) and --no-encrypt (legacy plaintext .exe)"
   , "  raskell --exe <file.rhs|file.rk>      compile to a native executable"
   , "  raskell - [args...]                  read program from stdin"
   , "  raskell --eval <source>              run source string"
@@ -194,13 +195,28 @@ buildRO file = do
     dedupe (x : xs) = x : dedupe (filter (/= x) xs)
 
 linkROs :: [String] -> IO ()
-linkROs [] = putStrLn "nothing to link"
-linkROs files = do
-  putStrLn ("Linking " ++ unwords files ++ " ...")
-  let out = dropExtension (head files) ++ ".exe"
-      cfg = defaultLinkConfig out files
-  link cfg
-  putStrLn ("Linked: " ++ out)
+linkROs rawArgs =
+  case parseLinkArgs rawArgs of
+    Left err -> putErrorExit err
+    Right (mkey, noEncrypt, files) ->
+      case files of
+        [] -> putStrLn "nothing to link"
+        (firstFile : _) -> do
+          putStrLn ("Linking " ++ unwords files ++ " ...")
+          let out = dropExtension firstFile ++ ".exe"
+              cfg = defaultLinkConfig out files
+              opts = LinkOptions { loEncrypt = not noEncrypt, loUserKey = mkey }
+          linkWith cfg opts
+          putStrLn ("Linked: " ++ out)
+
+parseLinkArgs :: [String] -> Either String (Maybe String, Bool, [String])
+parseLinkArgs = go Nothing False []
+  where
+    go mkey noEncrypt acc [] = Right (mkey, noEncrypt, reverse acc)
+    go _ noEncrypt acc ("--key" : value : rest) = go (Just value) noEncrypt acc rest
+    go _ _ _ ("--key" : []) = Left "--key requires a value"
+    go mkey _ acc ("--no-encrypt" : rest) = go mkey True acc rest
+    go mkey noEncrypt acc (arg : rest) = go mkey noEncrypt (arg : acc) rest
 
 runExe :: String -> [String] -> IO ()
 runExe file args = do
