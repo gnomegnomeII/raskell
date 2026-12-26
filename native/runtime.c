@@ -25,6 +25,7 @@
 #include <errno.h>
 #include <dlfcn.h>
 #include <dirent.h>
+#include <sys/resource.h>
 #endif
 
 #ifdef RS_HAVE_OPENSSL
@@ -121,21 +122,283 @@ typedef struct {
   size_t cap;
 } RsBuf;
 
+static void rs_throw_nomem(const char *msg);
+static void rs_exit_cleanup(void);
+
+static size_t rs_live_bytes = 0;
+static size_t rs_live_blocks = 0;
+static size_t rs_mem_limit = (size_t)-1;
+static int rs_track_on = 0;
+static int rs_leak_report = 0;
+static int rs_env_done = 0;
+static int rs_max_depth = 50000;
+static size_t rs_main_stack_margin = 0;
+static size_t rs_thread_stack_margin = 262144;
+
+#if defined(_MSC_VER) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L)
+static _Thread_local int rs_call_depth = 0;
+#else
+static int rs_call_depth = 0;
+#endif
+
+typedef struct {
+  void *ptr;
+  size_t size;
+} RsTrackEnt;
+
+#define RS_TRACK_TOMB ((void *)(uintptr_t)1)
+
+static RsTrackEnt *rs_track_tbl = NULL;
+static size_t rs_track_cap = 0;
+static size_t rs_track_used = 0;
+
+#if defined(_WIN32)
+static CRITICAL_SECTION rs_track_mu;
+static DWORD rs_stack_tls = 0;
+static DWORD rs_margin_tls = 0;
+#else
+static pthread_mutex_t rs_track_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_key_t rs_stack_tls = 0;
+static pthread_key_t rs_margin_tls = 0;
+#endif
+
+static void rs_track_lock(void) {
+#if defined(_WIN32)
+  EnterCriticalSection(&rs_track_mu);
+#else
+  pthread_mutex_lock(&rs_track_mu);
+#endif
+}
+
+static void rs_track_unlock(void) {
+#if defined(_WIN32)
+  LeaveCriticalSection(&rs_track_mu);
+#else
+  pthread_mutex_unlock(&rs_track_mu);
+#endif
+}
+
+static size_t rs_track_hash(const void *p) {
+  size_t h = (size_t)(uintptr_t)p >> 4;
+  h *= (size_t)0x9E3779B97F4A7C15;
+  h ^= h >> 16;
+  h *= (size_t)0x85EBCA6B;
+  h ^= h >> 13;
+  h *= (size_t)0xC2B2AE35;
+  h ^= h >> 16;
+  return h;
+}
+
+static void rs_track_grow(void) {
+  RsTrackEnt *nt;
+  size_t ncap = rs_track_cap * 2;
+  size_t i;
+  size_t nused = 0;
+  nt = (RsTrackEnt *)malloc(sizeof(RsTrackEnt) * ncap);
+  if (!nt) { fputs("out of memory\n", stderr); exit(1); }
+  memset(nt, 0, sizeof(RsTrackEnt) * ncap);
+  for (i = 0; i < rs_track_cap; i++) {
+    void *p = rs_track_tbl[i].ptr;
+    if (p != NULL && p != RS_TRACK_TOMB) {
+      size_t j = rs_track_hash(p) & (ncap - 1);
+      while (nt[j].ptr != NULL) j = (j + 1) & (ncap - 1);
+      nt[j] = rs_track_tbl[i];
+      nused++;
+    }
+  }
+  free(rs_track_tbl);
+  rs_track_tbl = nt;
+  rs_track_cap = ncap;
+  rs_track_used = nused;
+}
+
+static void rs_track_add(void *p, size_t sz) {
+  size_t j;
+  rs_track_lock();
+  if (rs_track_tbl == NULL) {
+    rs_track_cap = 1024;
+    rs_track_tbl = (RsTrackEnt *)malloc(sizeof(RsTrackEnt) * rs_track_cap);
+    if (!rs_track_tbl) { fputs("out of memory\n", stderr); exit(1); }
+    memset(rs_track_tbl, 0, sizeof(RsTrackEnt) * rs_track_cap);
+  } else if ((rs_track_used + 1) * 4 >= rs_track_cap * 3) {
+    rs_track_grow();
+  }
+  j = rs_track_hash(p) & (rs_track_cap - 1);
+  for (;;) {
+    void *slot = rs_track_tbl[j].ptr;
+    if (slot == NULL) {
+      rs_track_tbl[j].ptr = p;
+      rs_track_tbl[j].size = sz;
+      rs_track_used++;
+      break;
+    }
+    if (slot == RS_TRACK_TOMB) {
+      rs_track_tbl[j].ptr = p;
+      rs_track_tbl[j].size = sz;
+      break;
+    }
+    if (slot == p) {
+      rs_track_tbl[j].size = sz;
+      break;
+    }
+    j = (j + 1) & (rs_track_cap - 1);
+  }
+  rs_track_unlock();
+}
+
+static int rs_track_del(void *p, size_t *out_sz) {
+  size_t j;
+  int found = 0;
+  rs_track_lock();
+  if (rs_track_tbl) {
+    j = rs_track_hash(p) & (rs_track_cap - 1);
+    while (rs_track_tbl[j].ptr != NULL) {
+      if (rs_track_tbl[j].ptr == p) {
+        if (out_sz) *out_sz = rs_track_tbl[j].size;
+        rs_track_tbl[j].ptr = RS_TRACK_TOMB;
+        found = 1;
+        break;
+      }
+      j = (j + 1) & (rs_track_cap - 1);
+    }
+  }
+  rs_track_unlock();
+  return found;
+}
+
+static char *rs_stack_base_get(char *probe) {
+  char *b;
+#if defined(_WIN32)
+  b = (char *)TlsGetValue(rs_stack_tls);
+  if (!b) {
+    b = probe;
+    TlsSetValue(rs_stack_tls, (LPVOID)b);
+  }
+#else
+  b = (char *)pthread_getspecific(rs_stack_tls);
+  if (!b) {
+    b = probe;
+    pthread_setspecific(rs_stack_tls, b);
+  }
+#endif
+  return b;
+}
+
+static size_t rs_stack_margin_get(void) {
+  intptr_t m;
+#if defined(_WIN32)
+  m = (intptr_t)TlsGetValue(rs_margin_tls);
+#else
+  m = (intptr_t)pthread_getspecific(rs_margin_tls);
+#endif
+  if (m <= 0) return rs_thread_stack_margin;
+  return (size_t)m;
+}
+
+static void rs_stack_mark(size_t margin) {
+  char probe = 0;
+#if defined(_WIN32)
+  TlsSetValue(rs_stack_tls, (LPVOID)&probe);
+  TlsSetValue(rs_margin_tls, (LPVOID)(intptr_t)margin);
+#else
+  pthread_setspecific(rs_stack_tls, &probe);
+  pthread_setspecific(rs_margin_tls, (void *)(intptr_t)margin);
+#endif
+}
+
+static void rs_env_init(void) {
+  const char *s;
+  if (rs_env_done) return;
+  rs_env_done = 1;
+  s = getenv("RASK_MEM_LIMIT");
+  if (s && *s) {
+    char *end = NULL;
+    unsigned long long v = strtoull(s, &end, 10);
+    if (end != s && v > 0 && v <= (unsigned long long)(size_t)-1) rs_mem_limit = (size_t)v;
+  }
+  s = getenv("RASK_LEAK_CHECK");
+  if (s && strcmp(s, "1") == 0) { rs_track_on = 1; rs_leak_report = 1; }
+  if (rs_mem_limit != (size_t)-1) rs_track_on = 1;
+  s = getenv("RASK_MAX_DEPTH");
+  if (s && *s) {
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end != s && v > 0) {
+      if (v > (long)INT_MAX) v = (long)INT_MAX;
+      rs_max_depth = (int)v;
+    }
+  }
+#if defined(_WIN32)
+  rs_stack_tls = (DWORD)TlsAlloc();
+  rs_margin_tls = (DWORD)TlsAlloc();
+  InitializeCriticalSection(&rs_track_mu);
+  rs_main_stack_margin = 524288;
+#else
+  if (pthread_key_create(&rs_stack_tls, NULL) != 0) rs_stack_tls = 0;
+  if (pthread_key_create(&rs_margin_tls, NULL) != 0) rs_margin_tls = 0;
+  {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > (rlim_t)(256 * 1024)) {
+      size_t m = (size_t)rl.rlim_cur - (128 * 1024);
+      if (m < (size_t)(128 * 1024)) m = (size_t)(128 * 1024);
+      rs_main_stack_margin = m;
+    } else {
+      rs_main_stack_margin = (size_t)(6 * 1024 * 1024);
+    }
+  }
+#endif
+  if (rs_track_on) atexit(rs_exit_cleanup);
+}
+
+#if defined(__GNUC__)
+__attribute__((constructor)) static void rs_env_init_ctor(void) { rs_env_init(); }
+#endif
+
 static size_t rs_alloc_count = 0;
 static size_t rs_alloc_bytes = 0;
 
 static void *rs_xmalloc(size_t n) {
-  void *p = malloc(n ? n : 1);
+  void *p;
+  size_t want = n ? n : 1;
+  if (rs_live_bytes + want > rs_mem_limit) rs_throw_nomem("memory limit exceeded");
+  p = malloc(want);
   if (!p) { fputs("out of memory\n", stderr); exit(1); }
   rs_alloc_count++;
   rs_alloc_bytes += n;
+  rs_live_bytes += want;
+  rs_live_blocks++;
+  if (rs_track_on) rs_track_add(p, want);
   return p;
 }
 
 static void *rs_xrealloc(void *ptr, size_t n) {
-  void *p = realloc(ptr, n ? n : 1);
-  if (!p) { fputs("out of memory\n", stderr); exit(1); }
+  void *p;
+  size_t want = n ? n : 1;
+  size_t old_sz = 0;
+  int had = 0;
+  if (rs_track_on && ptr) had = rs_track_del(ptr, &old_sz);
+  if (rs_live_bytes + want > rs_mem_limit && (!had || rs_live_bytes + want - old_sz > rs_mem_limit))
+    rs_throw_nomem("memory limit exceeded");
+  p = realloc(ptr, want);
+  if (!p) {
+    if (had) rs_track_add(ptr, old_sz);
+    fputs("out of memory\n", stderr);
+    exit(1);
+  }
+  if (had) rs_live_bytes -= old_sz;
+  rs_live_bytes += want;
+  if (rs_track_on) rs_track_add(p, want);
   return p;
+}
+
+static void rs_free(void *p) {
+  size_t sz = 0;
+  if (!p) return;
+  if (!rs_track_on) { free(p); return; }
+  if (!rs_track_del(p, &sz)) rs_throw_nomem("invalid free");
+  if (rs_live_bytes >= sz) rs_live_bytes -= sz; else rs_live_bytes = 0;
+  if (rs_live_blocks > 0) rs_live_blocks--;
+  free(p);
 }
 
 static char *rs_strdup_len(const char *s, size_t n) {
@@ -546,6 +809,18 @@ static void rs_throw_value(RsValue v) {
 
 static void rs_throw(const char *message) { rs_throw_value(rs_str(message)); }
 
+static void rs_throw_nomem(const char *msg) {
+  RsValue v;
+  memset(&v, 0, sizeof(v));
+  v.tag = RS_STR;
+  v.s = (char *)msg;
+  v.slen = strlen(msg);
+  rs_pending_error = v;
+  if (rs_top_frame) longjmp(rs_top_frame->buf, 1);
+  fprintf(stderr, "error: %s\n", msg);
+  exit(1);
+}
+
 static void rs_type_error(const char *what, RsValue a, RsValue b) {
   RsBuf buf;
   buf_init(&buf);
@@ -605,7 +880,9 @@ static RsValue rs_make_builtin(const char *name) {
 static RsValue rs_try_impl(RsValue body_fn, RsValue handler_fn) {
   RsFrame frame;
   RsValue result;
+  int saved_depth;
   frame.prev = rs_top_frame;
+  saved_depth = rs_call_depth;
   rs_top_frame = &frame;
   if (setjmp(frame.buf) == 0) {
     result = rs_call(body_fn, 0, NULL);
@@ -613,6 +890,7 @@ static RsValue rs_try_impl(RsValue body_fn, RsValue handler_fn) {
     return result;
   }
   rs_top_frame = frame.prev;
+  rs_call_depth = saved_depth;
   {
     RsValue err = rs_pending_error;
     RsValue hargs[1];
@@ -632,7 +910,7 @@ static int rs_is_ho_partial_name(const char *name) {
   return 0;
 }
 
-static RsValue rs_call(RsValue callee, int nargs, RsValue *args) {
+static RsValue rs_call_impl(RsValue callee, int nargs, RsValue *args) {
   callee = rs_deref(callee);
   if (callee.tag == RS_DICT) {
     RsValue found;
@@ -678,6 +956,28 @@ static RsValue rs_call(RsValue callee, int nargs, RsValue *args) {
       return rs_code_table[fn->code](all, (int)total, fn);
     }
   }
+}
+
+static RsValue rs_call(RsValue callee, int nargs, RsValue *args) {
+  RsValue r;
+  char probe;
+  char *base;
+  intptr_t d;
+  if (++rs_call_depth > rs_max_depth) {
+    rs_call_depth--;
+    rs_throw_nomem("recursion depth exceeded");
+  }
+  base = rs_stack_base_get(&probe);
+  if (base) {
+    d = (intptr_t)base - (intptr_t)&probe;
+    if (d > (intptr_t)rs_stack_margin_get()) {
+      rs_call_depth--;
+      rs_throw_nomem("recursion depth exceeded");
+    }
+  }
+  r = rs_call_impl(callee, nargs, args);
+  rs_call_depth--;
+  return r;
 }
 
 static int64_t rs_wrap_mul(int64_t a, int64_t b) {
@@ -1175,7 +1475,7 @@ static int rs_sha256(const unsigned char *data, size_t len, unsigned char out[32
     }
     h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
   }
-  free(msg);
+  rs_free(msg);
   for (i = 0; i < 8; i++) {
     out[i*4] = (unsigned char)((h[i] >> 24) & 255);
     out[i*4+1] = (unsigned char)((h[i] >> 16) & 255);
@@ -1321,6 +1621,7 @@ static void rs_mutex_unlock_job(ThreadJob *job) {
 #ifdef _WIN32
 static DWORD WINAPI rs_thread_entry(LPVOID arg) {
   ThreadJob *job = (ThreadJob *)arg;
+  rs_stack_mark(rs_thread_stack_margin);
   job->result = rs_call(job->fn, 0, NULL);
   rs_mutex_lock_job(job);
   job->done = 1;
@@ -1331,6 +1632,7 @@ static DWORD WINAPI rs_thread_entry(LPVOID arg) {
 #else
 static void *rs_thread_entry(void *arg) {
   ThreadJob *job = (ThreadJob *)arg;
+  rs_stack_mark(rs_thread_stack_margin);
   job->result = rs_call(job->fn, 0, NULL);
   rs_mutex_lock_job(job);
   job->done = 1;
@@ -1422,7 +1724,7 @@ static RsValue rs_channel_recv(RsChannel *ch) {
   if (!ch->head) ch->tail = NULL;
   v = node->value;
   rs_channel_unlock(ch);
-  free(node);
+  rs_free(node);
   return v;
 }
 
@@ -1664,7 +1966,7 @@ static RsValue rs_write_vals(RsValue *args, int nargs, int newline) {
     char *s = rs_to_cstr(args[i], 0);
     if (i) putchar(' ');
     fputs(s, stdout);
-    free(s);
+    rs_free(s);
   }
   if (newline) putchar('\n');
   fflush(stdout);
@@ -1809,7 +2111,7 @@ static void rs_http_close_conn(RsHttpConn *conn) {
   if (conn->ctx) SSL_CTX_free(conn->ctx);
 #endif
   rs_close_sock(conn->sock);
-  free(conn);
+  rs_free(conn);
 }
 
 static RsHttpConn *rs_http_open(const char *host, int port, int use_tls) {
@@ -1817,12 +2119,12 @@ static RsHttpConn *rs_http_open(const char *host, int port, int use_tls) {
   memset(conn, 0, sizeof(*conn));
   conn->use_tls = use_tls;
   conn->sock = rs_tcp_connect(host, port);
-  if (conn->sock == (RsSock)-1) { free(conn); return NULL; }
+  if (conn->sock == (RsSock)-1) { rs_free(conn); return NULL; }
 #ifdef RS_HAVE_OPENSSL
   if (use_tls) {
     const SSL_METHOD *meth = TLS_client_method();
     conn->ctx = SSL_CTX_new(meth);
-    if (!conn->ctx) { rs_close_sock(conn->sock); free(conn); return NULL; }
+    if (!conn->ctx) { rs_close_sock(conn->sock); rs_free(conn); return NULL; }
     SSL_CTX_set_default_verify_paths(conn->ctx);
     SSL_CTX_set_verify(conn->ctx, SSL_VERIFY_PEER, NULL);
     conn->ssl = SSL_new(conn->ctx);
@@ -1835,7 +2137,7 @@ static RsHttpConn *rs_http_open(const char *host, int port, int use_tls) {
     if (SSL_get_verify_result(conn->ssl) != X509_V_OK) { rs_http_close_conn(conn); return NULL; }
   }
 #else
-  if (use_tls) { rs_close_sock(conn->sock); free(conn); return NULL; }
+  if (use_tls) { rs_close_sock(conn->sock); rs_free(conn); return NULL; }
 #endif
   return conn;
 }
@@ -1901,14 +2203,14 @@ static RsValue rs_http_request(const char *method, const char *url, const char *
       char *k = rs_to_cstr(headers->items[i].key, 0);
       char *v = rs_to_cstr(headers->items[i].val, 0);
       buf_printf(&req, "%s: %s\r\n", k, v);
-      free(k); free(v);
+      rs_free(k); rs_free(v);
     }
   }
   if (body && body[0]) buf_printf(&req, "Content-Length: %zu\r\n", strlen(body));
   buf_puts(&req, "Connection: close\r\n\r\n");
   if (body && body[0]) buf_puts(&req, body);
   rs_http_write(conn, (const unsigned char *)req.data, req.len);
-  free(req.data);
+  rs_free(req.data);
   buf_init(&raw);
   rs_http_read_all(conn, &raw);
   rs_http_close_conn(conn);
@@ -1952,7 +2254,7 @@ static RsValue rs_http_request(const char *method, const char *url, const char *
         first = 0;
         line = strtok_r(NULL, "\r\n", &save);
       }
-      free(copy);
+      rs_free(copy);
     }
     hdict = resp_headers;
     result_dict = rs_make(RS_DICT);
@@ -1963,7 +2265,7 @@ static RsValue rs_http_request(const char *method, const char *url, const char *
     rs_dict_set(hdict, rs_str("raw"), rs_str(text));
     empty = rs_list_new();
     (void)empty;
-    free(headers_text);
+    rs_free(headers_text);
     return result_dict;
   }
 }
@@ -1991,7 +2293,7 @@ static RsValue rs_first_arg(int nargs, RsValue *args) {
 static RsValue rs_string_of(RsValue v) {
   char *s = rs_to_cstr(v, 0);
   RsValue out = rs_str(s);
-  free(s);
+  rs_free(s);
   return out;
 }
 
@@ -2106,6 +2408,53 @@ static int rs_region_handle(RsValue v) {
   int64_t h = rs_to_int64(v);
   if (h < 1 || h > rs_region_count) rs_throw("invalid region handle");
   return (int)h - 1;
+}
+
+static int rs_size_class(size_t n) {
+  int c = 0;
+  while (n > 1 && c < 63) { n >>= 1; c++; }
+  return c;
+}
+
+static void rs_exit_cleanup(void) {
+  size_t i;
+  size_t leaked = 0;
+  size_t bytes = 0;
+  size_t classes[64];
+  int pass;
+  if (rs_leak_report) {
+    memset(classes, 0, sizeof(classes));
+    rs_track_lock();
+    for (i = 0; rs_track_tbl && i < rs_track_cap; i++) {
+      void *p = rs_track_tbl[i].ptr;
+      if (p == NULL || p == RS_TRACK_TOMB) continue;
+      leaked++;
+      bytes += rs_track_tbl[i].size;
+      classes[rs_size_class(rs_track_tbl[i].size)]++;
+    }
+    rs_track_unlock();
+    fprintf(stderr, "raskell: leak report: %zu blocks, %zu bytes\n", leaked, bytes);
+    for (pass = 0; pass < 5; pass++) {
+      int best = -1;
+      size_t c;
+      for (c = 0; c < 64; c++) {
+        if (classes[c] > 0 && (best < 0 || classes[c] > classes[(size_t)best])) best = (int)c;
+      }
+      if (best < 0) break;
+      fprintf(stderr, "raskell: size class %d (>=%llu bytes): %zu blocks\n", best,
+        (unsigned long long)1 << best, classes[(size_t)best]);
+      classes[(size_t)best] = 0;
+    }
+  }
+  for (i = 0; i < (size_t)rs_region_count; i++) {
+    RsRegion *reg = rs_regions[i];
+    size_t k;
+    if (!reg) continue;
+    for (k = 0; k < reg->n; k++) rs_free(reg->ptrs[k]);
+    rs_free(reg->ptrs);
+    rs_free(reg);
+    rs_regions[i] = NULL;
+  }
 }
 
 static int rs_strbuf_handle(RsValue v) {
@@ -2478,8 +2827,8 @@ static RsValue rs_ext_str_camel(RsValue v) {
     }
   }
   out = rs_strn(b.data ? b.data : "", b.len);
-  for (i = 0; i < wl.len; i++) free(wl.words[i]);
-  free(wl.words);
+  for (i = 0; i < wl.len; i++) rs_free(wl.words[i]);
+  rs_free(wl.words);
   return out;
 }
 
@@ -2715,7 +3064,7 @@ static RsValue rs_ext_list_uniq_by(RsValue v, RsValue fn) {
       rs_list_push(out, v.list->items[i]);
     }
   }
-  free(keys);
+  rs_free(keys);
   return rs_list_val(out);
 }
 
@@ -2905,7 +3254,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
         }
         rs_list_push(out, xs->items[a]);
       }
-      free(keys);
+      rs_free(keys);
       return rs_list_val(out);
     }
   }
@@ -2970,7 +3319,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     size_t len = 0;
     char *all = rs_read_all_stdin(&len);
     RsValue v = rs_strn(all, len);
-    free(all);
+    rs_free(all);
     return v;
   }
   if (strcmp(name, "rand") == 0) {
@@ -3014,7 +3363,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
       if (j) buf_write(&b, sep.s, sep.slen);
       piece = rs_to_cstr(coll.list->items[j], 0);
       buf_puts(&b, piece);
-      free(piece);
+      rs_free(piece);
     }
     return rs_strn(b.data ? b.data : "", b.len);
   }
@@ -3046,7 +3395,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     size_t n = 0;
     char *t = rs_trim_ws(v.s, v.slen, &n);
     RsValue out = rs_strn(t, n);
-    free(t);
+    rs_free(t);
     return out;
   }
   if (strcmp(name, "env") == 0) {
@@ -3286,7 +3635,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     RsValue out;
     if (n > 0) rs_random_bytes(buf, n);
     out = rs_strn((const char *)buf, n > 0 ? (size_t)n : 0);
-    free(buf);
+    rs_free(buf);
     return out;
   }
   if (strcmp(name, "sqlite_open") == 0) {
@@ -3442,7 +3791,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
         }
         rs_list_push(out, xs->items[a]);
       }
-      free(keys);
+      rs_free(keys);
       return rs_list_val(out);
     }
   }
@@ -3760,7 +4109,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
           char *sv = rs_to_cstr(v, 0);
           snprintf(cfmt, sizeof(cfmt), "%%%s%ss", flags, width);
           wrote = (size_t)snprintf(tmp, sizeof(tmp), cfmt, sv);
-          free(sv);
+          rs_free(sv);
           ai++;
         } else if (spec == 'd' || spec == 'i' || spec == 'u') {
           int64_t iv = rs_to_int64(rs_arg(nargs, args, ai));
@@ -4050,7 +4399,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
   if (strcmp(name, "region_free") == 0) {
     RsRegion *reg = rs_regions[rs_region_handle(rs_first_arg(nargs, args))];
     size_t k;
-    for (k = 0; k < reg->n; k++) free(reg->ptrs[k]);
+    for (k = 0; k < reg->n; k++) rs_free(reg->ptrs[k]);
     reg->n = 0;
     reg->bytes = 0;
     return rs_nil();
@@ -4173,8 +4522,8 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     char *path = rs_ffi_cstr(rs_first_arg(nargs, args));
     char *mode = rs_ffi_cstr(rs_arg(nargs, args, 1));
     FILE *fh = fopen(path, mode);
-    free(path);
-    free(mode);
+    rs_free(path);
+    rs_free(mode);
     if (!fh) rs_throw("io_open failed");
     if (rs_io_count >= 256) { fclose(fh); rs_throw("too many io handles"); }
     rs_io_handles[rs_io_count] = fh;
@@ -4193,7 +4542,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     buf[got] = '\0';
     {
       RsValue out = rs_strn(buf, got);
-      free(buf);
+      rs_free(buf);
       return out;
     }
   }
@@ -4231,7 +4580,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
 #else
     lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
 #endif
-    free(path);
+    rs_free(path);
     if (!lib) rs_throw("ffi_lib: cannot open library");
     if (rs_ffi_lib_count >= 128) rs_throw("too many ffi libraries");
     rs_ffi_libs[rs_ffi_lib_count] = lib;
@@ -4242,13 +4591,13 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     int64_t lib = rs_to_int64(rs_first_arg(nargs, args));
     char *nm = rs_ffi_cstr(rs_arg(nargs, args, 1));
     void *sym;
-    if (lib < 1 || lib > rs_ffi_lib_count || !rs_ffi_libs[lib - 1]) { free(nm); rs_throw("invalid ffi library handle"); }
+    if (lib < 1 || lib > rs_ffi_lib_count || !rs_ffi_libs[lib - 1]) { rs_free(nm); rs_throw("invalid ffi library handle"); }
 #ifdef _WIN32
     sym = (void *)GetProcAddress((HMODULE)rs_ffi_libs[lib - 1], nm);
 #else
     sym = dlsym(rs_ffi_libs[lib - 1], nm);
 #endif
-    free(nm);
+    rs_free(nm);
     if (!sym) rs_throw("ffi_sym: symbol not found");
     if (rs_ffi_sym_count >= 1024) rs_throw("too many ffi symbols");
     rs_ffi_syms[rs_ffi_sym_count] = sym;
@@ -4277,14 +4626,14 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     double rd = 0.0;
     char ret;
     RsValue out;
-    if (xs.tag != RS_LIST) { free(sig); rs_throw("ffi_call expects a list of arguments"); }
+    if (xs.tag != RS_LIST) { rs_free(sig); rs_throw("ffi_call expects a list of arguments"); }
     memset(iv, 0, sizeof(iv));
     memset(dv, 0, sizeof(dv));
     memset(kinds, 0, sizeof(kinds));
     memset(freed, 0, sizeof(freed));
     while (sig[si] && sig[si] != ')') {
       char c = sig[si];
-      if (n >= RS_FFI_MAX) { free(sig); rs_throw("ffi_call supports at most 4 arguments"); }
+      if (n >= RS_FFI_MAX) { rs_free(sig); rs_throw("ffi_call supports at most 4 arguments"); }
       if (c == 'd') {
         dv[n] = rs_to_double_value(rs_deref(xs.list->items[n]));
         kinds[n] = 2;
@@ -4386,9 +4735,9 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
       else out = rs_int(ri);
     }
     for (k = 0; k < RS_FFI_MAX; k++) {
-      if (freed[k]) free(freed[k]);
+      if (freed[k]) rs_free(freed[k]);
     }
-    free(sig);
+    rs_free(sig);
     return out;
   }
   if (strcmp(name, "mem_stats") == 0) {
@@ -4441,7 +4790,7 @@ static RsValue rs_builtin_dispatch(int id, int nargs, RsValue *args) {
     size_t n = 0;
     char *t = rs_trim_ws(v.s, v.slen, &n);
     RsValue out = rs_strn(t, n);
-    free(t);
+    rs_free(t);
     return out;
   }
   if (strcmp(name, "str_trim_start") == 0) {
@@ -4874,13 +5223,13 @@ static RsValue rs_method(RsValue recv, const char *name, int nargs, RsValue *arg
   if (strcmp(name, "to_s") == 0) {
     char *s = rs_to_cstr(recv, 0);
     RsValue out = rs_str(s);
-    free(s);
+    rs_free(s);
     return out;
   }
   if (strcmp(name, "inspect") == 0) {
     char *s = rs_to_cstr(recv, 1);
     RsValue out = rs_str(s);
-    free(s);
+    rs_free(s);
     return out;
   }
   if (strcmp(name, "to_i") == 0) return rs_int(rs_to_int64(recv));
@@ -4922,7 +5271,7 @@ static RsValue rs_method(RsValue recv, const char *name, int nargs, RsValue *arg
       buf_write(&b, sv, slen);
       for (k = 0; k < padn; k++) buf_putc(&b, ' ');
     }
-    free(sv);
+    rs_free(sv);
     return rs_strn(b.data ? b.data : "", b.len);
   }
   if (strcmp(name, "include?") == 0 || strcmp(name, "contains") == 0 || strcmp(name, "contains?") == 0) {
@@ -5058,6 +5407,8 @@ static RsValue rs_args_list;
 static void rs_init_globals(int argc, char **argv) {
   RsList *args_list = rs_list_new();
   int i;
+  rs_env_init();
+  rs_stack_mark(rs_main_stack_margin);
   for (i = 1; i < argc; i++) rs_list_push(args_list, rs_str(argv[i]));
   rs_args_list = rs_list_val(args_list);
 #ifdef _WIN32
