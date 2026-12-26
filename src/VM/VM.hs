@@ -22,7 +22,7 @@ import Uring.Uring (ioUringAvailable)
 import HTTP.HTTP (HTTPResponse (..), httpGet, httpPost, httpRequest)
 import SQLite.SQLite (SQLValue (..), openDB, closeDB, execSQL, querySQL)
 import Net.Net (sha256Hex, base64Encode, base64Decode, randomBytesIO, Conn, openConn, sendConn, recvConn, closeConn)
-import System.IO (hFlush, isEOF, stdin, stdout, Handle, openFile, IOMode (..), hClose, hSeek, SeekMode (..), hIsEOF, hIsOpen)
+import System.IO (hFlush, isEOF, stdin, stdout, stderr, Handle, openFile, IOMode (..), hClose, hSeek, SeekMode (..), hIsEOF, hIsOpen, hPutStrLn)
 import Foreign.Ptr (Ptr, FunPtr, castFunPtr, ptrToWordPtr, nullPtr)
 import Foreign.C (CChar, peekCString, newCString)
 import Foreign.Ptr (IntPtr, intPtrToPtr, ptrToIntPtr)
@@ -60,8 +60,70 @@ data VMError = VMError String deriving (Show)
 
 instance Exception VMError
 
+{-# NOINLINE envTracesOn #-}
+envTracesOn :: Bool
+envTracesOn = unsafePerformIO (fmap (maybe False (/= "0")) (lookupEnv "RASK_TRACES"))
+
+{-# NOINLINE traceOnRef #-}
+traceOnRef :: IORef Bool
+traceOnRef = unsafePerformIO (newIORef envTracesOn)
+
+{-# NOINLINE callHistRef #-}
+callHistRef :: IORef [String]
+callHistRef = unsafePerformIO (newIORef [])
+
+setVMTraces :: Bool -> IO ()
+setVMTraces b = writeIORef traceOnRef b
+
+tracesEnabled :: IO Bool
+tracesEnabled = readIORef traceOnRef
+
 throwVM :: String -> IO a
-throwVM = throwIO . VMError
+throwVM msg = do
+  on <- readIORef traceOnRef
+  if on
+    then printTraceHistory >> throwIO (VMError msg)
+    else throwIO (VMError msg)
+
+throwVMAt :: Code -> Int -> String -> IO a
+throwVMAt code pc msg = throwVMCtx (Just (codeName code ++ "@pc" ++ show pc)) msg
+
+throwVMCtx :: Maybe String -> String -> IO a
+throwVMCtx mctx msg = do
+  on <- readIORef traceOnRef
+  if on
+    then do
+      printTraceHistory
+      throwIO (VMError (ctxPrefix mctx ++ msg))
+    else throwIO (VMError msg)
+
+ctxPrefix :: Maybe String -> String
+ctxPrefix Nothing = ""
+ctxPrefix (Just c) = c ++ ": "
+
+printTraceHistory :: IO ()
+printTraceHistory = do
+  hs <- readIORef callHistRef
+  let kept = reverse (take 32 hs)
+      older = length hs - length kept
+      body = if null kept
+               then "<none>"
+               else intercalate " > " kept ++ (if older > 0 then " (+" ++ show older ++ " older)" else "")
+  hPutStrLn stderr ("call history: " ++ body)
+  hFlush stderr
+
+pushTraceFrame :: VMState -> String -> IO ()
+pushTraceFrame st name = when (vmTraceOn st) (modifyIORef' callHistRef (name :))
+
+popTraceFrame :: VMState -> IO ()
+popTraceFrame st = when (vmTraceOn st) (modifyIORef' callHistRef popOne)
+
+switchTraceFrame :: VMState -> String -> IO ()
+switchTraceFrame st name = when (vmTraceOn st) (modifyIORef' callHistRef (\ hs -> name : popOne hs))
+
+popOne :: [a] -> [a]
+popOne [] = []
+popOne (_ : xs) = xs
 
 valueEq :: Value -> Value -> Bool
 valueEq (VInt a) (VInt b) = a == b
@@ -535,6 +597,7 @@ data VMState = VMState
   , vmOutSize :: IORef Int
   , vmRand :: IORef Int64
   , vmDebug :: IORef (Maybe DebugHook)
+  , vmTraceOn :: Bool
   }
 
 type DebugHook = String -> [Value] -> IO ()
@@ -594,7 +657,8 @@ newVMState globals n codes = do
   seed <- getCPUTime
   randRef <- newIORef (fromIntegral (seed `div` 1000003) + 88172645463325252)
   dbgRef <- newIORef Nothing
-  return (VMState globals n codes outRef sizeRef randRef dbgRef)
+  tr <- readIORef traceOnRef
+  return (VMState globals n codes outRef sizeRef randRef dbgRef tr)
 
 flushOut :: VMState -> IO ()
 flushOut st = do
@@ -693,8 +757,16 @@ execTop st idx = do
   execFrame st code locals []
 
 execFrame :: VMState -> Code -> IOArray Int Value -> [Value] -> IO Value
-execFrame st code locals caps = loop code locals caps 0 []
+execFrame st code locals caps
+  | vmTraceOn st = traceFrameRun (codeName code) (loop code locals caps 0 [])
+  | otherwise = loop code locals caps 0 []
   where
+    traceFrameRun :: String -> IO Value -> IO Value
+    traceFrameRun name action = do
+      pushTraceFrame st name
+      r <- action `catch` \(e :: SomeException) -> popTraceFrame st >> throwIO e
+      popTraceFrame st
+      return r
     loop code !locals !caps !pc !stack =
       case codeInstrs code ! pc of
         IPushInt n -> loop code locals caps (pc + 1) (VInt n : stack)
@@ -717,11 +789,11 @@ execFrame st code locals caps = loop code locals caps 0 []
         ILoadCapture i ->
           if i < length caps
             then loop code locals caps (pc + 1) ((caps !! i) : stack)
-            else throwVM ("capture index out of range: " ++ show i)
+            else throwVMAt code pc ("capture index out of range: " ++ show i)
         ILoadCaptureRef i ->
           if i < length caps
             then loop code locals caps (pc + 1) ((caps !! i) : stack)
-            else throwVM ("capture index out of range: " ++ show i)
+            else throwVMAt code pc ("capture index out of range: " ++ show i)
         ILoadGlobal i -> do
           v <- unsafeRead (vmGlobals st) i
           loop code locals caps (pc + 1) (v : stack)
@@ -731,22 +803,22 @@ execFrame st code locals caps = loop code locals caps 0 []
               old <- unsafeRead locals i
               storeThrough old v (unsafeWrite locals i)
               loop code locals caps (pc + 1) rest
-            [] -> throwVM "stack underflow on store"
+            [] -> throwVMAt code pc "stack underflow on store"
         IStoreCapture i ->
           case stack of
             (v : rest)
               | i < length caps -> do
                   caps' <- storeCapture caps i v
                   loop code locals caps' (pc + 1) rest
-              | otherwise -> throwVM ("capture index out of range: " ++ show i)
-            [] -> throwVM "stack underflow on store capture"
+              | otherwise -> throwVMAt code pc ("capture index out of range: " ++ show i)
+            [] -> throwVMAt code pc "stack underflow on store capture"
         IStoreGlobal i ->
           case stack of
             (v : rest) -> do
               old <- unsafeRead (vmGlobals st) i
               storeThrough old v (unsafeWrite (vmGlobals st) i)
               loop code locals caps (pc + 1) rest
-            [] -> throwVM "stack underflow on store global"
+            [] -> throwVMAt code pc "stack underflow on store global"
         IPushClosure idx ncap ->
           let (capVals, rest) = splitAt ncap stack
               capList = reverse capVals
@@ -755,10 +827,12 @@ execFrame st code locals caps = loop code locals caps 0 []
           let (argVals, rest1) = splitAt n stack
               args = reverse argVals
           case rest1 of
+            (callee : rest2)
+              | vmTraceOn st, not (callableShape callee) -> throwVMAt code pc ("not callable: " ++ inspectVal callee)
             (callee : rest2) -> do
               r <- callValue st callee args
               loop code locals caps (pc + 1) (r : rest2)
-            [] -> throwVM "stack underflow on call"
+            [] -> throwVMAt code pc "stack underflow on call"
         ITailCall n -> do
           let (argVals, rest1) = splitAt n stack
               args = reverse argVals
@@ -772,6 +846,7 @@ execFrame st code locals caps = loop code locals caps 0 []
                   if length allArgs == codeArity code2
                     then do
                       locals2 <- newFrameLocals code2 allArgs
+                      switchTraceFrame st (codeName code2)
                       loop code2 locals2 realCaps 0 []
                     else do
                       r <- callValue st callee args
@@ -791,9 +866,9 @@ execFrame st code locals caps = loop code locals caps 0 []
                     VFunc _ _ -> do
                       r <- callValue st v args
                       return r
-                    _ -> throwVM ("not callable: " ++ inspectVal callee)
-                _ -> throwVM ("not callable: " ++ inspectVal callee)
-            [] -> throwVM "stack underflow on tail call"
+                    _ -> throwVMAt code pc ("not callable: " ++ inspectVal callee)
+                _ -> throwVMAt code pc ("not callable: " ++ inspectVal callee)
+            [] -> throwVMAt code pc "stack underflow on tail call"
         IReturn ->
           case stack of
             (v : _) -> return v
@@ -801,49 +876,49 @@ execFrame st code locals caps = loop code locals caps 0 []
         IPop ->
           case stack of
             (_ : rest) -> loop code locals caps (pc + 1) rest
-            [] -> throwVM "stack underflow on pop"
+            [] -> throwVMAt code pc "stack underflow on pop"
         IDup ->
           case stack of
             (v : _) -> loop code locals caps (pc + 1) (v : stack)
-            [] -> throwVM "stack underflow on dup"
+            [] -> throwVMAt code pc "stack underflow on dup"
         ISwap ->
           case stack of
             (a : b : rest) -> loop code locals caps (pc + 1) (b : a : rest)
-            _ -> throwVM "stack underflow on swap"
+            _ -> throwVMAt code pc "stack underflow on swap"
         IJump target -> loop code locals caps target stack
         IJumpIfFalse target ->
           case stack of
             (v : rest) -> if truthy v then loop code locals caps (pc + 1) rest else loop code locals caps target rest
-            [] -> throwVM "stack underflow on jump"
+            [] -> throwVMAt code pc "stack underflow on jump"
         IJumpIfTrue target ->
           case stack of
             (v : rest) -> if truthy v then loop code locals caps target rest else loop code locals caps (pc + 1) rest
-            [] -> throwVM "stack underflow on jump"
+            [] -> throwVMAt code pc "stack underflow on jump"
         ILabel _ -> loop code locals caps (pc + 1) stack
-        IAdd -> do r <- binOp2 stack opAdd; loop code locals caps (pc + 1) r
-        ISub -> do r <- binOp2 stack opSub; loop code locals caps (pc + 1) r
-        IMul -> do r <- binOp2 stack opMul; loop code locals caps (pc + 1) r
-        IDiv -> do r <- binOp2 stack opDiv; loop code locals caps (pc + 1) r
-        IMod -> do r <- binOp2 stack opMod; loop code locals caps (pc + 1) r
-        IPow -> do r <- binOp2 stack opPow; loop code locals caps (pc + 1) r
-        IConcat -> do r <- binOp2 stack opConcat; loop code locals caps (pc + 1) r
-        ICons -> do r <- binOp2 stack opCons; loop code locals caps (pc + 1) r
+        IAdd -> do r <- binOp2 code pc stack opAdd; loop code locals caps (pc + 1) r
+        ISub -> do r <- binOp2 code pc stack opSub; loop code locals caps (pc + 1) r
+        IMul -> do r <- binOp2 code pc stack opMul; loop code locals caps (pc + 1) r
+        IDiv -> do r <- binOp2 code pc stack opDiv; loop code locals caps (pc + 1) r
+        IMod -> do r <- binOp2 code pc stack opMod; loop code locals caps (pc + 1) r
+        IPow -> do r <- binOp2 code pc stack opPow; loop code locals caps (pc + 1) r
+        IConcat -> do r <- binOp2 code pc stack opConcat; loop code locals caps (pc + 1) r
+        ICons -> do r <- binOp2 code pc stack opCons; loop code locals caps (pc + 1) r
         INeg ->
           case stack of
             (VInt n : rest) -> loop code locals caps (pc + 1) (VInt (negate n) : rest)
             (VFloat d : rest) -> loop code locals caps (pc + 1) (VFloat (negate d) : rest)
-            (_ : _) -> throwVM "undefined unary -"
-            [] -> throwVM "stack underflow on neg"
+            (_ : _) -> throwVMAt code pc "undefined unary -"
+            [] -> throwVMAt code pc "stack underflow on neg"
         INot ->
           case stack of
             (v : rest) -> loop code locals caps (pc + 1) (VBool (not (truthy v)) : rest)
-            [] -> throwVM "stack underflow on not"
+            [] -> throwVMAt code pc "stack underflow on not"
         IEq -> loop code locals caps (pc + 1) (popCmp stack (\ a b -> valueEq a b))
         INe -> loop code locals caps (pc + 1) (popCmp stack (\ a b -> not (valueEq a b)))
-        ILt -> do r <- popCmpIO stack (opCmp "<"); loop code locals caps (pc + 1) r
-        IGt -> do r <- popCmpIO stack (opCmp ">"); loop code locals caps (pc + 1) r
-        ILe -> do r <- popCmpIO stack (opCmp "<="); loop code locals caps (pc + 1) r
-        IGe -> do r <- popCmpIO stack (opCmp ">="); loop code locals caps (pc + 1) r
+        ILt -> do r <- popCmpIO code pc stack (opCmp "<"); loop code locals caps (pc + 1) r
+        IGt -> do r <- popCmpIO code pc stack (opCmp ">"); loop code locals caps (pc + 1) r
+        ILe -> do r <- popCmpIO code pc stack (opCmp "<="); loop code locals caps (pc + 1) r
+        IGe -> do r <- popCmpIO code pc stack (opCmp ">="); loop code locals caps (pc + 1) r
         IMakeList n ->
           let (vals, rest) = splitAt n stack
           in loop code locals caps (pc + 1) (VList (reverse vals) : rest)
@@ -855,44 +930,44 @@ execFrame st code locals caps = loop code locals caps 0 []
         IIndex ->
           case stack of
             (idx : cont : rest) -> do
-              r <- indexValue cont idx
+              r <- indexValue code pc cont idx
               loop code locals caps (pc + 1) (r : rest)
-            _ -> throwVM "stack underflow on index"
+            _ -> throwVMAt code pc "stack underflow on index"
         IStoreIndex ->
           case stack of
             (v : idx : cont : rest) -> do
-              r <- storeIndexValue cont idx v
+              r <- storeIndexValue code pc cont idx v
               loop code locals caps (pc + 1) (r : rest)
-            _ -> throwVM "stack underflow on store index"
+            _ -> throwVMAt code pc "stack underflow on store index"
         IHead ->
           case stack of
             (VList (x : _) : rest) -> loop code locals caps (pc + 1) (x : rest)
-            (VList [] : _) -> throwVM "head of empty list"
+            (VList [] : _) -> throwVMAt code pc "head of empty list"
             (VStr (x : _) : rest) -> loop code locals caps (pc + 1) (VStr [x] : rest)
-            (_ : _) -> throwVM "head of non-list"
-            [] -> throwVM "stack underflow on head"
+            (_ : _) -> throwVMAt code pc "head of non-list"
+            [] -> throwVMAt code pc "stack underflow on head"
         ITail ->
           case stack of
             (VList (_ : xs) : rest) -> loop code locals caps (pc + 1) (VList xs : rest)
-            (VList [] : _) -> throwVM "tail of empty list"
+            (VList [] : _) -> throwVMAt code pc "tail of empty list"
             (VStr (_ : xs) : rest) -> loop code locals caps (pc + 1) (VStr xs : rest)
-            (_ : _) -> throwVM "tail of non-list"
-            [] -> throwVM "stack underflow on tail"
+            (_ : _) -> throwVMAt code pc "tail of non-list"
+            [] -> throwVMAt code pc "stack underflow on tail"
         ILength ->
           case stack of
             (v : rest) -> do
               n <- lengthValue v
               loop code locals caps (pc + 1) (VInt n : rest)
-            [] -> throwVM "stack underflow on length"
+            [] -> throwVMAt code pc "stack underflow on length"
         IReverseList ->
           case stack of
             (VList xs : rest) -> loop code locals caps (pc + 1) (VList (reverse xs) : rest)
             (v : rest) -> loop code locals caps (pc + 1) (v : rest)
-            [] -> throwVM "stack underflow on reverse"
+            [] -> throwVMAt code pc "stack underflow on reverse"
         IToS ->
           case stack of
             (v : rest) -> loop code locals caps (pc + 1) (VStr (displayVal v) : rest)
-            [] -> throwVM "stack underflow on to_s"
+            [] -> throwVMAt code pc "stack underflow on to_s"
         IWrite n ->
           let (vals, rest) = splitAt n stack
           in do
@@ -910,13 +985,13 @@ execFrame st code locals caps = loop code locals caps 0 []
             (recv : rest2) -> do
               r <- callMethod st recv name args
               loop code locals caps (pc + 1) (r : rest2)
-            [] -> throwVM "stack underflow on method"
+            [] -> throwVMAt code pc "stack underflow on method"
         IRange incl ->
           case stack of
             (hi : lo : rest) -> do
               r <- makeRange lo hi incl
               loop code locals caps (pc + 1) (r : rest)
-            _ -> throwVM "stack underflow on range"
+            _ -> throwVMAt code pc "stack underflow on range"
         IBoxLocal i -> do
           old <- unsafeRead locals i
           case old of
@@ -938,37 +1013,37 @@ execFrame st code locals caps = loop code locals caps 0 []
                 VList xs -> do
                   storeThrough old (VList (v : xs)) (unsafeWrite locals i)
                   loop code locals caps (pc + 1) rest
-                _ -> throwVM "prepend accumulator is not a list"
-            [] -> throwVM "stack underflow on prepend"
+                _ -> throwVMAt code pc "prepend accumulator is not a list"
+            [] -> throwVMAt code pc "stack underflow on prepend"
         IListLenEq n ->
           case stack of
             (VList xs : rest) -> loop code locals caps (pc + 1) (VBool (length xs == n) : rest)
             (_ : rest) -> loop code locals caps (pc + 1) (VBool False : rest)
-            [] -> throwVM "stack underflow on list len eq"
+            [] -> throwVMAt code pc "stack underflow on list len eq"
         IListLenAtLeast n ->
           case stack of
             (VList xs : rest) -> loop code locals caps (pc + 1) (VBool (length xs >= n) : rest)
             (_ : rest) -> loop code locals caps (pc + 1) (VBool False : rest)
-            [] -> throwVM "stack underflow on list len at least"
+            [] -> throwVMAt code pc "stack underflow on list len at least"
         ISliceFrom n ->
           case stack of
             (VList xs : rest) -> loop code locals caps (pc + 1) (VList (drop n xs) : rest)
             (VStr s : rest) -> loop code locals caps (pc + 1) (VStr (drop n s) : rest)
-            (_ : _) -> throwVM "slice from non-list"
-            [] -> throwVM "stack underflow on slice"
+            (_ : _) -> throwVMAt code pc "slice from non-list"
+            [] -> throwVMAt code pc "stack underflow on slice"
         IIsNonEmpty ->
           case stack of
             (VList xs : rest) -> loop code locals caps (pc + 1) (VBool (not (null xs)) : rest)
             (VStr s : rest) -> loop code locals caps (pc + 1) (VBool (not (null s)) : rest)
             (_ : rest) -> loop code locals caps (pc + 1) (VBool False : rest)
-            [] -> throwVM "stack underflow on is nonempty"
-        IFail msg -> throwVM msg
+            [] -> throwVMAt code pc "stack underflow on is nonempty"
+        IFail msg -> throwVMAt code pc msg
         IDeref ->
           case stack of
             (v : rest) -> do
               v' <- derefCell v
               loop code locals caps (pc + 1) (v' : rest)
-            [] -> throwVM "stack underflow on deref"
+            [] -> throwVMAt code pc "stack underflow on deref"
 
 fuseAfter :: Code -> IOArray Int Value -> Int -> Value -> [Value] -> IO (Maybe (Int, [Value]))
 fuseAfter code locals pc v stack = do
@@ -1157,21 +1232,21 @@ takeEveryOther [] = []
 takeEveryOther [x] = [x]
 takeEveryOther (x : _ : rest) = x : takeEveryOther rest
 
-binOp2 :: [Value] -> (Value -> Value -> IO Value) -> IO [Value]
-binOp2 (b : a : rest) f = do
+binOp2 :: Code -> Int -> [Value] -> (Value -> Value -> IO Value) -> IO [Value]
+binOp2 _ _ (b : a : rest) f = do
   r <- f a b
   return (r : rest)
-binOp2 _ _ = throwVM "stack underflow"
+binOp2 code pc _ _ = throwVMAt code pc "stack underflow"
 
 popCmp :: [Value] -> (Value -> Value -> Bool) -> [Value]
 popCmp (b : a : rest) f = VBool (f a b) : rest
 popCmp _ _ = [VBool False]
 
-popCmpIO :: [Value] -> (Value -> Value -> IO Value) -> IO [Value]
-popCmpIO (b : a : rest) f = do
+popCmpIO :: Code -> Int -> [Value] -> (Value -> Value -> IO Value) -> IO [Value]
+popCmpIO _ _ (b : a : rest) f = do
   r <- f a b
   return (r : rest)
-popCmpIO _ _ = throwVM "stack underflow on compare"
+popCmpIO code pc _ _ = throwVMAt code pc "stack underflow on compare"
 
 lengthValue :: Value -> IO Int64
 lengthValue (VList xs) = return (fromIntegral (length xs))
@@ -1179,34 +1254,34 @@ lengthValue (VStr s) = return (fromIntegral (length s))
 lengthValue (VDict xs) = return (fromIntegral (length xs))
 lengthValue v = throwVM ("no length for " ++ typeName v)
 
-indexValue :: Value -> Value -> IO Value
-indexValue (VList xs) idx = do
+indexValue :: Code -> Int -> Value -> Value -> IO Value
+indexValue code pc (VList xs) idx = do
   i <- toNumInt idx
   let i' = if i < 0 then fromIntegral i + fromIntegral (length xs) else i
   if i' < 0 || i' >= fromIntegral (length xs)
-    then throwVM "list index out of bounds"
+    then throwVMAt code pc "list index out of bounds"
     else return (xs !! fromIntegral i')
-indexValue (VStr s) idx = do
+indexValue code pc (VStr s) idx = do
   i <- toNumInt idx
   let i' = if i < 0 then fromIntegral i + fromIntegral (length s) else i
   if i' < 0 || i' >= fromIntegral (length s)
-    then throwVM "string index out of bounds"
+    then throwVMAt code pc "string index out of bounds"
     else return (VStr [s !! fromIntegral i'])
-indexValue (VDict xs) idx =
+indexValue _ _ (VDict xs) idx =
   case dictLookup idx xs of
     Just v -> return v
     Nothing -> return VNil
-indexValue v _ = throwVM ("cannot index " ++ typeName v)
+indexValue code pc v _ = throwVMAt code pc ("cannot index " ++ typeName v)
 
-storeIndexValue :: Value -> Value -> Value -> IO Value
-storeIndexValue (VList xs) idx v = do
+storeIndexValue :: Code -> Int -> Value -> Value -> Value -> IO Value
+storeIndexValue code pc (VList xs) idx v = do
   i <- toNumInt idx
   let i' = if i < 0 then fromIntegral i + fromIntegral (length xs) else i
   if i' < 0 || i' >= fromIntegral (length xs)
-    then throwVM "list index out of bounds"
+    then throwVMAt code pc "list index out of bounds"
     else return (VList (take (fromIntegral i') xs ++ [v] ++ drop (fromIntegral i' + 1) xs))
-storeIndexValue (VDict xs) idx v = return (VDict (dictStore idx v xs))
-storeIndexValue v _ _ = throwVM ("cannot store index into " ++ typeName v)
+storeIndexValue _ _ (VDict xs) idx v = return (VDict (dictStore idx v xs))
+storeIndexValue code pc v _ _ = throwVMAt code pc ("cannot store index into " ++ typeName v)
 
 makeRange :: Value -> Value -> Bool -> IO Value
 makeRange lo hi incl = do
@@ -2245,6 +2320,14 @@ isCallableVal (VFunc _ _) = True
 isCallableVal (VBuiltin _) = True
 isCallableVal (VPartial _ _) = True
 isCallableVal _ = False
+
+callableShape :: Value -> Bool
+callableShape (VFunc _ _) = True
+callableShape (VBuiltin _) = True
+callableShape (VPartial _ _) = True
+callableShape (VDict xs) = isClassDict xs
+callableShape (VCell _) = True
+callableShape _ = False
 
 sqrtOf :: Value -> IO Value
 sqrtOf v = do d <- toNumDouble v; return (VFloat (sqrt d))
