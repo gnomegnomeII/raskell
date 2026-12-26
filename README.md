@@ -63,13 +63,24 @@ end
   `sprintf` formatting, universal iteration (`for ch in "str"`,
   `for [k, v] in dict`), try/catch, mutable locals, refs, `lazy`/`force`,
   `break`/`next`, and a module system with `import`.
-- A bytecode compiler, an optimizing pass, a verifier, and a stack VM.
-- A JIT that turns hot functions into native code through clang and dlopen.
+- A bytecode compiler with a ten-pass optimizer suite (constant folding,
+  algebraic simplification, strength reduction, peepholes, copy propagation,
+  CSE, dead-load elimination, lambda inlining, jump threading, dead-code
+  elimination), loop-invariant code motion, a three-level verified fallback,
+  and a stack VM. Debug and tuning knobs: `RASK_OPT`, `RASK_LICM`,
+  `RASK_TRACES`, `RASK_TRACE`.
+- Backends: `--c` emits self-contained compilable C99, `--asm` emits x64 /
+  aarch64 / arm32 assembly, `--llvm` emits LLVM IR, `--bc`/`--disasm`
+  dump annotated bytecode with stack effects and resolved jumps,
+  `--callgraph` prints the call graph, `--verify-ir` checks the LIR layer.
+- A JIT that turns hot functions into native code through clang and dlopen,
+  with dump/debug tooling (`RASK_JIT_DUMP`, `RASKELL_JIT_DEBUG`).
 - An assembler for the VM's own instruction set, with binary
   encoding/decoding.
 - A type/effect checker with did-you-mean errors, and a lint pass that
   warns about non-exhaustive matches.
-- A standard prelude of ~86 functions, plus 35 stdlib packages: `ai`,
+- A standard prelude of ~105 functions (composition helpers, dynamic
+  ergonomics), plus 37 stdlib packages: `ai`, `dyn`,
   `binary`, `json`, `list`, `math`, `matrix`, `matrix2`, `quantum`,
   `random`, `stats`, `stats2`, `strutil`, `term`, `struct`, `sortlib`,
   `ml`, `graph`, `text`, `encoding`, `jsonpath`, `csv`, `ini`, `templ`,
@@ -80,6 +91,10 @@ end
   syntax highlighting, diagnostics, build/run, and a function-level
   debugger ([docs/IIDE.md](docs/IIDE.md)).
 - Sockets and TLS over OpenSSL, SHA-256, random bytes, Base64, SQLite.
+- Encrypted `.exe` linking: `.ro` objects link into ChaCha20+SHA-256
+  encrypted containers (tamper-evident, `--key` for real secrecy, legacy
+  plaintext still loads). The C compiler embeds 270+ builtins with caret
+  diagnostics and `#line`-mapped generated C.
 - Threads (`spawn`/`await`), channels, value marshalling, and a distributed
   eval node (`raskell serve` / `remote_eval`).
 - Systems layer: regions, mutable arrays and string buffers, stream I/O,
@@ -90,16 +105,18 @@ end
 - The C compiler cross-targets Linux, macOS and Windows and passes the same
   golden test suite as the VM, with byte-identical output.
 
-File extensions: `.rhs` and `.rk` are sources, `.ro` objects, `.exe` linked
-images, `.rasm` VM assembly, `.rhspkg` packages.
+File extensions: `.rhs` and `.rk` are sources, `.ro` objects, `.exe`
+encrypted linked images, `.rasm` VM assembly, `.rhspkg` packages.
 
 ## Status
 
-Raskell is at 1.0. Both implementations pass the same 31-case golden suite
-with identical output, and the remaining limitations are deliberate,
-documented ones: the type checker is gradual rather than a full
-Hindley-Milner engine, error messages don't carry full source spans yet,
-and the C compiler's Windows/macOS paths are exercised through
+Raskell is at 1.3. Both implementations pass the same 55-case golden suite
+with identical output. Runtime errors carry function name and pc
+(`RASK_TRACES=1` adds call history), and native generated C maps back to
+source lines via `#line` directives. The remaining limitations are
+deliberate, documented ones: the type checker is gradual rather than a full
+Hindley-Milner engine, VM-side error messages don't carry source spans
+yet, and the C compiler's Windows/macOS paths are exercised through
 cross-toolchains rather than on the machines themselves. See
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
