@@ -23,6 +23,8 @@ import Web.WebIDE (startWebIDE)
 import Distributed.Node (startNode)
 import Analysis.Stats
 import Check.Lint
+import Debug.Disasm (disassembleProg, callGraph, compileTrace)
+import IRVerify.IRVerify (verifyLIR)
 import Control.Exception (SomeException, catch, finally)
 import Data.Array (array, elems, listArray)
 import Data.Array.IO (IOArray, newListArray)
@@ -120,10 +122,16 @@ dispatch ["--asm", file, arch] = withCheckedHIR file (\h -> case parseAsmArch ar
   Just a -> putStr (emitASMFor a (lowerHIR h))
   Nothing -> putErrorExit ("unknown asm arch: " ++ arch ++ " (want x64|x86_64|amd64|aarch64|arm64|arm|arm32)"))
 dispatch ["--llvm", file] = withCheckedHIR file (putStr . emitLLVM . lowerHIR)
+dispatch ["--verify-ir", file] = withCheckedHIR file (\h -> case verifyLIR (lowerHIR h) of
+  [] -> putStrLn "LIR verification passed!"
+  probs -> mapM_ (\p -> putErr ("ir: " ++ p)) probs >> exitFailure)
 dispatch ["--verify", file] = withProg file verifyFile
 dispatch ["--regs", file] = dumpRegs file
 dispatch ["--bc", file] = dumpBytecode file
 dispatch ["--dump", file] = dumpBytecode file
+dispatch ["--disasm", file] = withCompiledCodes file (putStr . disassembleProg)
+dispatch ["--callgraph", file] = withCompiledCodes file (putStr . renderCallGraph . callGraph)
+dispatch ["--compile-trace", file] = withCompiledCodes file (putStr . compileTrace)
 dispatch ["stats", file] = withProg file (\prog -> putStr (renderStats (computeStats prog)))
 dispatch ["lint", file] = withProg file (\prog -> putStr (renderLints (lintProg prog)))
 dispatch ["build", file] = buildRO file
@@ -165,6 +173,18 @@ withCheckedHIR file action = withProg file (\prog -> do
   case typeCheckProg hir of
     Left errs -> mapM_ putErrorExit errs
     Right hir' -> action hir')
+
+withCompiledCodes :: String -> (Map.Map Int Code -> IO ()) -> IO ()
+withCompiledCodes file emitCodes = do
+  src <- readProgramWithImports file
+  sess0 <- emptySession
+  sessPre <- loadPreludeNow sess0
+  case compileSource sessPre src of
+    Left e -> putErrorExit e
+    Right (cr, _) -> emitCodes (crCodes cr)
+
+renderCallGraph :: Map.Map Int [Int] -> String
+renderCallGraph g = unlines [ show i ++ " -> " ++ show cs | (i, cs) <- Map.toList g ]
 
 readProgramWithImports :: String -> IO String
 readProgramWithImports file = do
