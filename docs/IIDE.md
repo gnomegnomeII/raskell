@@ -7,7 +7,7 @@ what you edit, build and debug in iIde is exactly what `raskellcc` and
 
 ```bash
 # build it (links the compiler + VM from src/)
-bash scripts/build_iide.sh
+bash setup.sh --iide-only
 # or manually:
 ghc -O1 -isrc -iapp -o iide app/IIDE/Main.hs -lssl -lcrypto -lsqlite3
 
@@ -73,10 +73,10 @@ without the IDE.
 
 ## Building from source
 
-`scripts/build_iide.sh` builds `iide` against the sources in `src/`:
+`setup.sh` builds `iide` against the sources in `src/`:
 
 ```bash
-bash scripts/build_iide.sh        # produces ./iide
+bash setup.sh --iide-only        # produces ./iide
 ```
 
 Requirements: GHC with the `unix` package (terminal raw mode goes through
