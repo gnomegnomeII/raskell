@@ -453,7 +453,7 @@ int main(int argc, char **argv) {
   for (i = 1; i < argc; i++) {
     char *arg = argv[i];
     if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) { print_usage(stdout); return 0; }
-    if (strcmp(arg, "--version") == 0 || strcmp(arg, "-v") == 0) { puts("raskellcc 1.2.0"); return 0; }
+    if (strcmp(arg, "--version") == 0 || strcmp(arg, "-v") == 0) { puts("raskellcc 1.3.0"); return 0; }
     if (strcmp(arg, "--target") == 0) {
       if (++i >= argc) { fputs("error: --target needs a value\n", stderr); return 1; }
       target = argv[i];

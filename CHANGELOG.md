@@ -5,6 +5,80 @@ All notable changes to Raskell will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-26
+
+The "compiler engineering" release: the bytecode optimizer grew from 3 passes
+to a 10-pass suite plus LICM, lambda inlining and a three-level verified
+fallback; the native engine gained 48 builtins, real codegen folding and
+caret diagnostics; .exe linking is now encrypted (ChaCha20 + SHA-256, pure
+Haskell); the C/ASM backends were rewritten to emit self-contained,
+compilable, tri-architecture output with a new LLVM IR emitter; and the
+prelude grew composition helpers plus a dynamic-object toolkit.
+
+### Added
+- **Optimizer (bytecode level)**: pass suite fold / algebraic / strength /
+  peephole / copyprop / CSE / deadloads / lambda / jumpthreads / deadcode
+  under a fixed-point driver; `RASK_OPT=<list|off|full>` pass selector for
+  debugging; LICM loop-invariant code motion (default on, `RASK_LICM=0`
+  opts out); lambda inlining for 0-arg and 1-arg expression functions with
+  slot-based local shifting; Verify safety net (label refs, stack balance,
+  return depth, local sanity) with three-level fallback licm -> resolved ->
+  unoptimized; `RASK_TRACE=1` harvest diagnostics; staged modules Inline,
+  StackCheck, Dataflow, Classify, CFG, Branch.
+- **Native engine**: 48 new builtins (string `str_reverse`/`str_camel`/...,
+  math `int_gcd_list`/`int_log2`/..., collection `list_chunk`/`dict_merge3`/
+  ..., conversion `str_from_bytes`/`digits_to_int`/...); builtin-call fast
+  path in codegen; constant folding for int/float/string/list/comparison
+  literals; parser + lexer diagnostics with line/caret context;
+  `cext_test` golden pinning every new builtin and error path.
+- **Backends**: `--c` now emits self-contained compilable C99 (runtime
+  prelude, C-escaped strings, NaN/Inf literals, `lir_trap` for
+  unrepresentable constructs); `--asm <file> [arch]` emits x64 (GAS Intel,
+  SysV), aarch64 (unified) or arm32 (unified) assembly with stack frames,
+  deduped string pools and per-arch runtimes; `--llvm <file>` emits LLVM IR
+  (memory-based lowering, links against the C prelude); correct HCase
+  dispatch chains; freshened unique names/labels.
+- **Linker encryption**: `.exe` containers use the `RASKENC1` format —
+  ChaCha20 (RFC 8439) + SHA-256 in pure Haskell, per-link random salt and
+  nonce, integrity tag, tamper detection fails loudly; `--link --key <k>`
+  (load with `RASK_EXE_KEY=<k>`) and `--no-encrypt`; legacy plaintext
+  containers still load; `docs/OBJECT_FORMAT.md` rewritten.
+- **Language ergonomics**: prelude composition helpers `pipe`, `pipe2`,
+  `tap`, `juxt`, `applyN`, `twice`, `once`, `ifNot`, `applyIf`,
+  `applyUnless`; `stdlib/dyn.rhs` dynamic-object toolkit (`dyn_class`,
+  `dyn_class_extends`, `class_methods`, `class_ancestors`,
+  `class_has_method?`, `is_class?`, `is_object?`, `class_name_of`,
+  `with_methods`, `parent_class`); `scripts/gen_prelude.sh` keeps the
+  native prelude embed byte-exact with `preludeSource`; `dynamic_golden`
+  dual-engine golden; `--bc`-family flags now resolve imports.
+- **Tooling**: per-test timeout in the VM runner; `native/build.sh` xxd
+  symbol fix (`native_runtime_c`).
+
+### Fixed
+- Optimizer soundness (all found via differential testing against
+  `RASK_OPT=off`): NaN-aware float-order folds mirroring VM `valueOrd`
+  (GHC total order, not IEEE); literal-only algebraic/strength rewrite
+  rules (no NaN/-0.0/string/list traps); boxed-slot-aware copy propagation;
+  peephole label-reference guard; `IToS` excluded from dead-load
+  elimination (pop-1/push-1 pair); NaN-safe lambda fixed point; cycle-safe
+  jump threading; `IWrite`/`IJumpIfFalse` stack-effect tables corrected.
+- Compiler hangs: copyPropagate non-consuming branches and dropped stores;
+  fold driver instruction duplication; LICM non-consuming scan branch.
+- `reachesSelf` was trivially self-true, silently disabling all lambda
+  inlining.
+- Verify net: `IReturn` at depth 0 is legal (VM returns VNil on empty
+  stack) — was rejecting every optimized main.
+- Prelude `trace`/`assertEq` silently returned closures instead of
+  executing (blocks in expression position are closure values).
+
+### Verification
+- 55/55 goldens byte-identical on BOTH engines (VM + native raskellcc).
+- Linker encryption: round-trip, at-rest plaintext absence, tamper
+  rejection, key flow, legacy compat — 23/23 verification tests.
+- Backends: emitted C compiles `cc -O2 -std=c99` and runs; assembly
+  assembles under clang for all three architectures; aarch64 links and
+  runs standalone; LLVM IR assembles for host + cross targets.
+
 ## [1.2.0] - 2026-12-25
 
 The "huge" release: the standard library grew from 11 packages to 36, the

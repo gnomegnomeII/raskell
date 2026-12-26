@@ -470,7 +470,7 @@ main = do
       [] -> putStrLn "usage: iIde --run file.rhs"
     ("--debug":rest) -> debugHeadless rest
     ("--help":_) -> usage
-    ("--version":_) -> putStrLn "iIde 1.2.0 (Raskell IDE)"
+    ("--version":_) -> putStrLn "iIde 1.3.0 (Raskell IDE)"
     (f:_) -> startIDE f
     [] -> do
       files <- listSources

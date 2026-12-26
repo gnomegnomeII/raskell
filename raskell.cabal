@@ -1,6 +1,6 @@
 cabal-version: 3.0
 name: raskell
-version: 1.2.0
+version: 1.3.0
 synopsis: Raskell — Strict, systems-oriented functional language
 description: Raskell (formerly RawHaskell) is a strict, systems-oriented functional language
   with Haskell syntax and Ruby-like ergonomics. Features include:

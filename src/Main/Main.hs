@@ -36,7 +36,7 @@ import System.Process (rawSystem)
 import qualified Data.ByteString as BS
 
 versionStr :: String
-versionStr = "Raskell 1.2.0"
+versionStr = "Raskell 1.3.0"
 
 usage :: String
 usage = unlines
@@ -52,7 +52,8 @@ usage = unlines
   , "  raskell --ghc <file.rhs|file.rk>      emit GHC Haskell"
   , "  raskell --lir <file.rhs|file.rk>      emit LIR"
   , "  raskell --c <file.rhs|file.rk>        emit C"
-  , "  raskell --asm <file.rhs|file.rk>      emit ASM"
+  , "  raskell --asm <file.rhs|file.rk> [arch]  emit ASM (arch: x64|aarch64|arm; default x64)"
+  , "  raskell --llvm <file.rhs|file.rk>     emit LLVM IR"
   , "  raskell --bc <file.rhs|file.rk>       print bytecode"
   , "  raskell --dump <file.rhs|file.rk>     print bytecode"
   , "  raskell stats <file.rhs|file.rk>      print AST statistics"
@@ -100,7 +101,7 @@ dispatch ["check"] = projectCheck
 dispatch ["run"] = projectRun
 dispatch ["repl"] = replLoop
 dispatch ["--tokens", file] = do
-  src <- readSourceFile file
+  src <- readProgramWithImports file
   case lexAll src of
     Left e -> putErrorExit e
     Right toks -> mapM_ (putStrLn . show) toks
@@ -115,6 +116,10 @@ dispatch ["--ghc", file] = withCheckedHIR file (putStr . emitGHC)
 dispatch ["--lir", file] = withCheckedHIR file (putStr . emitLIR . lowerHIR)
 dispatch ["--c", file] = withCheckedHIR file (putStr . emitC . lowerHIR)
 dispatch ["--asm", file] = withCheckedHIR file (putStr . emitASM . lowerHIR)
+dispatch ["--asm", file, arch] = withCheckedHIR file (\h -> case parseAsmArch arch of
+  Just a -> putStr (emitASMFor a (lowerHIR h))
+  Nothing -> putErrorExit ("unknown asm arch: " ++ arch ++ " (want x64|x86_64|amd64|aarch64|arm64|arm|arm32)"))
+dispatch ["--llvm", file] = withCheckedHIR file (putStr . emitLLVM . lowerHIR)
 dispatch ["--verify", file] = withProg file verifyFile
 dispatch ["--regs", file] = dumpRegs file
 dispatch ["--bc", file] = dumpBytecode file
@@ -146,10 +151,13 @@ dispatch (file : rest)
 
 withProg :: String -> (Prog -> IO ()) -> IO ()
 withProg file action = do
-  src <- readSourceFile file
-  case Parser.parseProgram src of
+  graph <- loadModuleGraph file
+  case graph of
     Left e -> putErrorExit e
-    Right prog -> action prog
+    Right units ->
+      case Parser.parseProgram (assembleSources units) of
+        Left e -> putErrorExit e
+        Right prog -> action prog
 
 withCheckedHIR :: String -> (HIRProg -> IO ()) -> IO ()
 withCheckedHIR file action = withProg file (\prog -> do
@@ -229,7 +237,7 @@ runExe file args = do
 
 nativeExe :: String -> Maybe String -> IO ()
 nativeExe file mout = do
-  src <- readSourceFile file
+  src <- readProgramWithImports file
   let workDir = ".raskell-cache" </> "native-objects"
       mainPath = workDir </> "NativeMain.hs"
       out = maybe (dropExtension file ++ ".native") id mout
@@ -364,16 +372,16 @@ dumpRegs file = do
 
 dumpBytecode :: String -> IO ()
 dumpBytecode file = do
-  src <- readSourceFile file
-  sess <- emptySession
-  case compileSource sess src of
+  src <- readProgramWithImports file
+  sess0 <- emptySession
+  sessPre <- loadPreludeNow sess0
+  case compileSource sessPre src of
     Left e -> putErrorExit e
     Right (cr, _) -> do
       let codesMap = crCodes cr
-      mapM_ (\ i -> do
-               let code = codesMap Map.! i
+      mapM_ (\ (i, code) -> do
                putStrLn ("-- func " ++ show i ++ " " ++ codeName code ++ " arity=" ++ show (codeArity code) ++ " locals=" ++ show (codeNLocals code) ++ " captures=" ++ show (codeNCaptures code))
-               mapM_ (\ (pc, ins) -> putStrLn ("  " ++ show pc ++ ": " ++ show ins)) (zip [0 ..] (elems (codeInstrs code)))) [0 .. crNextCode cr - 1]
+               mapM_ (\ (pc, ins) -> putStrLn ("  " ++ show pc ++ ": " ++ show ins)) (zip [0 ..] (elems (codeInstrs code)))) (Map.toList codesMap)
       putStrLn ("main = " ++ show (crMain cr))
 
 replLoop :: IO ()
