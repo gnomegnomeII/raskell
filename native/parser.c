@@ -5,6 +5,20 @@ extern const char *lex_source_text(void);
 static TokenList *cur_tokens;
 static int cur_pos;
 static const char *cur_source;
+static int parser_unit_index = -1;
+static int line_hint = 0;
+static const char **parser_unit_sources = NULL;
+static int parser_unit_source_count = 0;
+static int parser_unit_source_cap = 0;
+
+int raskell_parser_units_parsed(void) {
+  return parser_unit_index + 1;
+}
+
+const char *raskell_parser_unit_source(int idx) {
+  if (idx < 0 || idx >= parser_unit_source_count) return NULL;
+  return parser_unit_sources[idx];
+}
 
 static void *pmalloc(size_t n) {
   void *p = malloc(n ? n : 1);
@@ -108,6 +122,8 @@ Node *node_new(ExprKind kind) {
   Node *n = pmalloc(sizeof(Node));
   memset(n, 0, sizeof(Node));
   n->kind = kind;
+  n->line = line_hint;
+  n->unit = parser_unit_index;
   return n;
 }
 
@@ -172,6 +188,7 @@ static Clause *clause_new(Pattern **pats, int npats, Node *guard, Node *body) {
   c->npats = npats;
   c->guard = guard;
   c->body = body;
+  c->line = body && body->line > 0 ? body->line : line_hint;
   return c;
 }
 
@@ -667,7 +684,10 @@ static Bind **parse_where_binds(int where_col, int *count) {
     skip_seps();
     Token *t = peek();
     if (t->kind == TK_EOF || t->col <= where_col || closer_token(t)) break;
+    int saved_hint = line_hint;
+    line_hint = t->line;
     Bind *b = parse_raw_bind_single();
+    line_hint = saved_hint;
     binds = prealloc(binds, sizeof(Bind *) * (n + 1));
     binds[n++] = b;
   }
@@ -868,7 +888,9 @@ static int parse_def_params(Pattern ***out, int *count) {
 }
 
 static Bind *parse_def_bind(void) {
+  int saved_hint = line_hint;
   Token *def_tok = peek();
+  line_hint = def_tok->line;
   expect_ident("def");
   char *name0 = parse_def_name();
   char *name = name0;
@@ -887,6 +909,7 @@ static Bind *parse_def_bind(void) {
   if (eat_op("=")) {
     Node *body = parse_body_and_where(def_tok->col);
     bind_add_clause(bind, clause_new(pats, npats, NULL, body));
+    line_hint = saved_hint;
     return bind;
   }
   skip_seps();
@@ -894,6 +917,7 @@ static Bind *parse_def_bind(void) {
   Node **stmts = parse_seq_until("end", "", &nstmts);
   eat_ident("end");
   bind_add_clause(bind, clause_new(pats, npats, NULL, seq_node(stmts, nstmts)));
+  line_hint = saved_hint;
   return bind;
 }
 
@@ -923,16 +947,20 @@ static Node *lambda_wrap_self(Bind *method, const char *parent, const char *cnam
   Clause *c = method->clauses[0];
   Node *body;
   int pi;
+  int saved_hint = line_hint;
   ts_method_name = method->name;
   ts_defining_class = cname ? cname : "";
   ts_has_parent = parent != NULL;
   ts_params = NULL;
   ts_nparams = 0;
   for (pi = 0; pi < c->npats; pi++) collect_pat_vars(c->pats[pi], &ts_params, &ts_nparams);
+  if (c->line > 0) line_hint = c->line;
   body = transform_self(c->body);
+  line_hint = saved_hint;
   ts_has_parent = 0;
   ts_nparams = 0;
   Node *lam = node_new(EX_LAMBDA);
+  lam->line = c->line;
   lam->pats = pmalloc(sizeof(Pattern *) * (c->npats + 1));
   Pattern *self_pat = pat_new(PAT_VAR);
   self_pat->name = pstrdup("self");
@@ -945,6 +973,8 @@ static Node *lambda_wrap_self(Bind *method, const char *parent, const char *cnam
 }
 
 static Bind *parse_class_decl(void) {
+  int saved_hint = line_hint;
+  line_hint = peek()->line;
   expect_ident("class");
   char *cname = parse_def_name();
   char *parent = NULL;
@@ -976,6 +1006,7 @@ static Bind *parse_class_decl(void) {
           parser_fail("expected attribute name");
         const char *field = n->text + (n->text[0] == '@' ? 1 : 0);
         Node *get_lam = node_new(EX_LAMBDA);
+        get_lam->line = n->line;
         Pattern *sp = pat_new(PAT_VAR); sp->name = pstrdup("self");
         get_lam->pats = pmalloc(sizeof(Pattern *));
         get_lam->pats[0] = sp;
@@ -991,6 +1022,7 @@ static Bind *parse_class_decl(void) {
         add_kid(get_lam, get_call);
         class_add_entry(dict, field, get_lam);
         Node *set_lam = node_new(EX_LAMBDA);
+        set_lam->line = n->line;
         Pattern *sp2 = pat_new(PAT_VAR); sp2->name = pstrdup("self");
         Pattern *vp = pat_new(PAT_VAR); vp->name = pstrdup("v");
         set_lam->pats = pmalloc(sizeof(Pattern *) * 2);
@@ -1022,6 +1054,7 @@ static Bind *parse_class_decl(void) {
   Bind *bind = bind_new(cname);
   Clause *only = clause_new(NULL, 0, NULL, dict);
   bind_add_clause(bind, only);
+  line_hint = saved_hint;
   return bind;
 }
 
@@ -1242,7 +1275,18 @@ static Node *parse_target_postfix(void) {
   return node;
 }
 
+static Node *parse_statement_body(void);
+
 static Node *parse_statement(void) {
+  int saved_hint = line_hint;
+  skip_seps();
+  line_hint = peek()->line;
+  Node *n = parse_statement_body();
+  line_hint = saved_hint;
+  return n;
+}
+
+static Node *parse_statement_body(void) {
   skip_seps();
   if (at_ident("def")) {
     Bind *b = parse_def_bind();
@@ -1292,6 +1336,7 @@ static Node *parse_statement(void) {
           b->clauses[0] = cl;
           b->nclauses = 1;
           cl->body = rhs;
+          cl->line = rhs && rhs->line > 0 ? rhs->line : line_hint;
           for (i = 0; i < nnames; i++) {
             Node *assign = node_new(EX_ASSIGN);
             Node *index = node_new(EX_INDEX);
@@ -1364,6 +1409,8 @@ static Bind **parse_let_binds(int *nbinds_out, Pattern ***pat_pats, Node ***pat_
     if (at_ident("in") || at_eof()) break;
     int saved = cur_pos;
     Token *t = peek();
+    int saved_hint = line_hint;
+    line_hint = t->line;
     int named = 0;
     if ((t->kind == TK_IDENT || t->kind == TK_TYPE) && !ident_is_keyword(t->text)) {
       int probe = cur_pos + 1;
@@ -1397,6 +1444,7 @@ static Bind **parse_let_binds(int *nbinds_out, Pattern ***pat_pats, Node ***pat_
       pexprs[np] = e;
       np++;
     }
+    line_hint = saved_hint;
   }
   *nbinds_out = n;
   *pat_pats = ppats;
@@ -1529,6 +1577,7 @@ static Clause *make_alt(Pattern *pat, Node *guard, Node *body) {
   c->npats = 1;
   c->guard = guard;
   c->body = body;
+  c->line = body && body->line > 0 ? body->line : line_hint;
   return c;
 }
 
@@ -1547,6 +1596,8 @@ static Node *parse_case_expr(void) {
     for (;;) {
       skip_seps();
       if (at_eof() || at_ident("end") || at_punct('}')) break;
+      int saved_hint = line_hint;
+      line_hint = peek()->line;
       Pattern *pat = parse_pattern();
       Node *guard = NULL;
       if (eat_op("|")) { skip_seps(); guard = parse_expr(); }
@@ -1554,6 +1605,7 @@ static Node *parse_case_expr(void) {
       expect_op("->");
       skip_seps();
       Node *body = parse_expr();
+      line_hint = saved_hint;
       alts = prealloc(alts, sizeof(Clause *) * (nalts + 1));
       alts[nalts++] = make_alt(pat, guard, body);
     }
@@ -1567,7 +1619,10 @@ static Node *parse_case_expr(void) {
   for (;;) {
     skip_seps();
     if (at_ident("else")) {
+      Token *et = peek();
       next_tok();
+      int saved_hint = line_hint;
+      line_hint = et->line;
       Token *bt = peek();
       Node *body;
       if (is_sep(bt)) {
@@ -1576,6 +1631,7 @@ static Node *parse_case_expr(void) {
         Node **stmts = parse_seq_until("end", "", &nbody);
         body = seq_node(stmts, nbody);
       } else body = parse_expr();
+      line_hint = saved_hint;
       alts = prealloc(alts, sizeof(Clause *) * (nalts + 1));
       alts[nalts++] = make_alt(pat_new(PAT_WILD), NULL, body);
       break;
@@ -1584,6 +1640,8 @@ static Node *parse_case_expr(void) {
     if (!at_ident("when")) parser_fail("expected 'when'");
     next_tok();
     skip_seps();
+    int saved_hint = line_hint;
+    line_hint = peek()->line;
     Pattern *pat = parse_pattern();
     Node *guard = NULL;
     if (eat_ident("if")) guard = parse_expr();
@@ -1596,6 +1654,7 @@ static Node *parse_case_expr(void) {
       Node **stmts = parse_seq_until("when|else|end", "", &nbody);
       body = seq_node(stmts, nbody);
     } else body = parse_expr();
+    line_hint = saved_hint;
     alts = prealloc(alts, sizeof(Clause *) * (nalts + 1));
     alts[nalts++] = make_alt(pat, guard, body);
   }
@@ -2711,16 +2770,18 @@ static int try_top_func_def(Bind **out) {
   if (ident_is_keyword(t->text)) return 0;
   if (strcmp(t->text, "true") == 0 || strcmp(t->text, "false") == 0 || strcmp(t->text, "nil") == 0 ||
       strcmp(t->text, "True") == 0 || strcmp(t->text, "False") == 0) return 0;
+  int saved_hint = line_hint;
+  line_hint = t->line;
   int base_col = t->col;
   char *name = pstrdup(t->text);
   next_tok();
   Bind *infix_bind = NULL;
-  if (try_infix_def(name, &infix_bind)) { *out = infix_bind; return 1; }
-  if (!funcdef_lookahead(saved + 1)) { cur_pos = saved; return 0; }
+  if (try_infix_def(name, &infix_bind)) { *out = infix_bind; line_hint = saved_hint; return 1; }
+  if (!funcdef_lookahead(saved + 1)) { cur_pos = saved; line_hint = saved_hint; return 0; }
   Pattern **pats = NULL;
   int npats = 0;
   parse_many_patterns(&pats, &npats);
-  if (npats == 0) { cur_pos = saved; return 0; }
+  if (npats == 0) { cur_pos = saved; line_hint = saved_hint; return 0; }
   int saved2 = cur_pos;
   skip_seps();
   if (at_op("|")) {
@@ -2730,6 +2791,7 @@ static int try_top_func_def(Bind **out) {
     int i;
     for (i = 0; i < nclauses; i++) bind_add_clause(b, clauses[i]);
     *out = b;
+    line_hint = saved_hint;
     return 1;
   }
   cur_pos = saved2;
@@ -2741,6 +2803,7 @@ static int try_top_func_def(Bind **out) {
   int i;
   for (i = 0; i < extra; i++) bind_add_clause(b, more[i]);
   *out = b;
+  line_hint = saved_hint;
   return 1;
 }
 
@@ -2781,6 +2844,13 @@ Program parse_program(TokenList *tokens) {
   cur_tokens = tokens;
   cur_pos = 0;
   cur_source = lex_source_text();
+  parser_unit_index++;
+  if (parser_unit_source_count >= parser_unit_source_cap) {
+    parser_unit_source_cap = parser_unit_source_cap ? parser_unit_source_cap * 2 : 16;
+    parser_unit_sources = prealloc(parser_unit_sources, sizeof(char *) * (size_t)parser_unit_source_cap);
+  }
+  parser_unit_sources[parser_unit_source_count++] = cur_source;
+  line_hint = 0;
   Program prog;
   memset(&prog, 0, sizeof(prog));
   skip_seps();

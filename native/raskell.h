@@ -144,6 +144,7 @@ struct Clause {
   int npats;
   Node *guard;
   Node *body;
+  int line;
 };
 
 typedef struct Bind Bind;
@@ -169,6 +170,8 @@ struct Node {
   double fval;
   int bval;
   int flag;
+  int line;
+  int unit;
   Node **kids;
   int nkids;
   int capkids;

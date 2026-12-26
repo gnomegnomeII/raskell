@@ -1,6 +1,9 @@
 #include "raskell.h"
 #include "runtime_embed.h"
 #include <stdarg.h>
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 typedef struct {
   char *data;
@@ -66,6 +69,420 @@ static char *gstrndup(const char *s, size_t n) {
   memcpy(copy, s, n);
   copy[n] = '\0';
   return copy;
+}
+
+extern int raskell_parser_units_parsed(void);
+extern const char *raskell_parser_unit_source(int idx);
+
+static char **unit_paths = NULL;
+static int unit_path_count = 0;
+
+static char *cg_read_entire_file(const char *path) {
+  FILE *f = fopen(path, "rb");
+  size_t cap = 16384, len = 0, n;
+  char *buf;
+  if (!f) return NULL;
+  buf = gmalloc(cap);
+  for (;;) {
+    if (len + 4096 + 1 > cap) { cap *= 2; buf = grealloc(buf, cap); }
+    n = fread(buf + len, 1, 4096, f);
+    if (n == 0) break;
+    len += n;
+  }
+  fclose(f);
+  buf[len] = '\0';
+  return buf;
+}
+
+static int cg_file_exists(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (f) { fclose(f); return 1; }
+  return 0;
+}
+
+static int cg_is_space_char(char c) { return c == ' ' || c == '\t' || c == '\r'; }
+
+static const char *cg_trim_left(const char *s) {
+  while (cg_is_space_char(*s)) s++;
+  return s;
+}
+
+static int cg_is_import_char(int c) {
+  return isalnum((unsigned char)c) || c == '_' || c == '.' || c == '/' || c == '-';
+}
+
+static char *cg_path_dirname(const char *path) {
+  const char *slash = strrchr(path, '/');
+#ifdef _WIN32
+  const char *back = strrchr(path, '\\');
+  if (!slash || (back && back > slash)) slash = back;
+#endif
+  if (!slash) return gstrdup(".");
+  if (slash == path) return gstrndup(path, 1);
+  return gstrndup(path, (size_t)(slash - path));
+}
+
+static char *cg_path_join(const char *a, const char *b) {
+  size_t na = strlen(a), nb = strlen(b);
+  char *out = gmalloc(na + nb + 2);
+  int need_sep = na > 0 && a[na - 1] != '/' && a[na - 1] != '\\';
+  memcpy(out, a, na);
+  if (need_sep) out[na++] = '/';
+  memcpy(out + na, b, nb + 1);
+  return out;
+}
+
+static char *cg_normalize_path(const char *path) {
+  char *out;
+  char **parts = NULL;
+  int nparts = 0, cap = 0, i;
+  int absolute = (path[0] == '/');
+  const char *p = path;
+  size_t total = 1;
+  while (*p) {
+    const char *start;
+    size_t tlen;
+    if (*p == '/' || *p == '\\') { p++; continue; }
+    start = p;
+    while (*p && *p != '/' && *p != '\\') p++;
+    tlen = (size_t)(p - start);
+    if (tlen == 1 && start[0] == '.') {
+    } else if (tlen == 2 && start[0] == '.' && start[1] == '.') {
+      if (nparts > 0 && strcmp(parts[nparts - 1], "..") != 0) nparts--;
+      else if (!absolute) {
+        if (nparts >= cap) { cap = cap ? cap * 2 : 16; parts = grealloc(parts, sizeof(char *) * (size_t)cap); }
+        parts[nparts++] = gstrndup(start, tlen);
+      }
+    } else {
+      if (nparts >= cap) { cap = cap ? cap * 2 : 16; parts = grealloc(parts, sizeof(char *) * (size_t)cap); }
+      parts[nparts++] = gstrndup(start, tlen);
+    }
+  }
+  for (i = 0; i < nparts; i++) total += strlen(parts[i]) + 1;
+  out = gmalloc(total + 1);
+  out[0] = '\0';
+  if (absolute) strcat(out, "/");
+  for (i = 0; i < nparts; i++) {
+    if (i) strcat(out, "/");
+    strcat(out, parts[i]);
+  }
+  if (nparts == 0 && !absolute) strcat(out, ".");
+  for (i = 0; i < nparts; i++) free(parts[i]);
+  free(parts);
+  return out;
+}
+
+static char *cg_strip_directive_lines(const char *source) {
+  size_t cap = strlen(source) + 1;
+  char *out = gmalloc(cap);
+  size_t len = 0;
+  const char *p = source;
+  out[0] = '\0';
+  while (*p) {
+    const char *line_end = strchr(p, '\n');
+    size_t line_len = line_end ? (size_t)(line_end - p) : strlen(p);
+    const char *t = cg_trim_left(p);
+    if (!(strncmp(t, "module ", 7) == 0 || strncmp(t, "import ", 7) == 0)) {
+      memcpy(out + len, p, line_len);
+      len += line_len;
+      out[len] = '\n';
+      len++;
+      out[len] = '\0';
+    }
+    if (!line_end) break;
+    p = line_end + 1;
+  }
+  return out;
+}
+
+static void cg_collect_imports(const char *source, char ***imports_out, int *count_out) {
+  char **imports = NULL;
+  int n = 0;
+  const char *p = source;
+  while (*p) {
+    const char *line_end = strchr(p, '\n');
+    const char *t = cg_trim_left(p);
+    if (strncmp(t, "import ", 7) == 0) {
+      const char *q = t + 7;
+      while (cg_is_space_char(*q)) q++;
+      const char *start = q;
+      while (cg_is_import_char((unsigned char)*q)) q++;
+      if (q > start) {
+        imports = grealloc(imports, sizeof(char *) * (size_t)(n + 1));
+        imports[n++] = gstrndup(start, (size_t)(q - start));
+      }
+    }
+    if (!line_end) break;
+    p = line_end + 1;
+  }
+  *imports_out = imports;
+  *count_out = n;
+}
+
+static char *cg_resolve_import_path(const char *from_dir, const char *name) {
+  char *candidates[8];
+  int nc = 0, i;
+  const char *exts[] = {".rhs", ".rk", NULL};
+  char with_ext[1024];
+  if (strstr(name, ".rhs") || strstr(name, ".rk")) {
+    candidates[nc++] = cg_path_join(from_dir, name);
+  } else {
+    int e;
+    for (e = 0; exts[e]; e++) {
+      snprintf(with_ext, sizeof(with_ext), "%s%s", name, exts[e]);
+      candidates[nc++] = cg_path_join(from_dir, with_ext);
+    }
+    {
+      char buf[1024];
+      snprintf(buf, sizeof(buf), "%s/Main.rhs", name);
+      candidates[nc++] = cg_path_join(from_dir, buf);
+      snprintf(buf, sizeof(buf), "%s/mod.rhs", name);
+      candidates[nc++] = cg_path_join(from_dir, buf);
+    }
+  }
+  for (i = 0; i < nc; i++) {
+    if (cg_file_exists(candidates[i])) {
+      char *norm = cg_normalize_path(candidates[i]);
+      int j;
+      for (j = 0; j < nc; j++) free(candidates[j]);
+      return norm;
+    }
+  }
+  for (i = 0; i < nc; i++) free(candidates[i]);
+  return NULL;
+}
+
+typedef struct {
+  char **paths;
+  int len;
+  int cap;
+} UnitPathList;
+
+static char **cg_seen_paths = NULL;
+static int cg_seen_count = 0;
+static int cg_seen_cap = 0;
+
+static int **unit_line_maps = NULL;
+static int *unit_line_map_lens = NULL;
+
+static int *cg_build_line_map(const char *source, int *out_len) {
+  int cap = 0, len = 0;
+  int *map = NULL;
+  int orig_idx = 0;
+  const char *p = source;
+  while (*p) {
+    const char *line_end = strchr(p, '\n');
+    const char *t = cg_trim_left(p);
+    orig_idx++;
+    if (!(strncmp(t, "module ", 7) == 0 || strncmp(t, "import ", 7) == 0)) {
+      if (len >= cap) { cap = cap ? cap * 2 : 64; map = grealloc(map, sizeof(int) * (size_t)cap); }
+      map[len] = orig_idx;
+      len++;
+    }
+    if (!line_end) break;
+    p = line_end + 1;
+  }
+  *out_len = len;
+  return map;
+}
+
+static int remap_line(int unit, int line) {
+  int *map;
+  int len;
+  int orig;
+  if (unit < 0 || unit >= unit_path_count) return line;
+  map = unit_line_maps[unit];
+  len = unit_line_map_lens[unit];
+  if (!map || line < 1 || line > len) return line;
+  orig = map[line - 1];
+  return orig > 0 ? orig : line;
+}
+
+static int cg_unit_seen(const char *normalized) {
+  int i;
+  for (i = 0; i < cg_seen_count; i++) if (strcmp(cg_seen_paths[i], normalized) == 0) return 1;
+  if (cg_seen_count >= cg_seen_cap) {
+    cg_seen_cap = cg_seen_cap ? cg_seen_cap * 2 : 16;
+    cg_seen_paths = grealloc(cg_seen_paths, sizeof(char *) * (size_t)cg_seen_cap);
+  }
+  cg_seen_paths[cg_seen_count++] = gstrdup(normalized);
+  return 0;
+}
+
+static int cg_load_module_recursive(const char *path, UnitPathList *out) {
+  char *normalized = cg_normalize_path(path);
+  char *source;
+  char **imports = NULL;
+  int nimports = 0, i;
+  char *dir;
+  int ok;
+  if (cg_unit_seen(normalized)) { free(normalized); return 1; }
+  source = cg_read_entire_file(path);
+  if (!source) { free(normalized); return 0; }
+  cg_collect_imports(source, &imports, &nimports);
+  dir = cg_path_dirname(path);
+  ok = 1;
+  for (i = 0; i < nimports; i++) {
+    char *resolved = cg_resolve_import_path(dir, imports[i]);
+    if (!resolved || !cg_load_module_recursive(resolved, out)) ok = 0;
+    free(resolved);
+    if (!ok) break;
+  }
+  for (i = 0; i < nimports; i++) free(imports[i]);
+  free(imports);
+  free(dir);
+  free(source);
+  if (!ok) { free(normalized); return 0; }
+  if (out->len >= out->cap) {
+    out->cap = out->cap ? out->cap * 2 : 16;
+    out->paths = grealloc(out->paths, sizeof(char *) * (size_t)out->cap);
+  }
+  out->paths[out->len++] = normalized;
+  return 1;
+}
+
+static char **cg_read_cmdline(int *argc_out) {
+#if defined(__linux__)
+  FILE *f = fopen("/proc/self/cmdline", "rb");
+  static char buf[65536];
+  size_t n;
+  char **argv;
+  int argc = 0, cap = 64;
+  if (!f) return NULL;
+  n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+  argv = gmalloc(sizeof(char *) * (size_t)cap);
+  {
+    size_t i = 0;
+    while (i < n) {
+      size_t start = i;
+      while (i < n && buf[i] != '\0') i++;
+      if (i > start) {
+        if (argc >= cap) { cap *= 2; argv = grealloc(argv, sizeof(char *) * (size_t)cap); }
+        argv[argc++] = gstrndup(buf + start, i - start);
+      }
+      i++;
+    }
+  }
+  *argc_out = argc;
+  return argv;
+#else
+  (void)argc_out;
+  return NULL;
+#endif
+}
+
+static char *cg_exe_path(void) {
+#if defined(__linux__)
+  char buf[4096];
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n <= 0) return NULL;
+  buf[n] = '\0';
+  return cg_normalize_path(buf);
+#else
+  return NULL;
+#endif
+}
+
+static char **cg_extract_inputs(char **argv, int argc, const char *exe_path, int *ninputs_out) {
+  char **inputs = NULL;
+  int n = 0, i = 1;
+  while (i < argc) {
+    const char *arg = argv[i];
+    if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0 ||
+        strcmp(arg, "--version") == 0 || strcmp(arg, "-v") == 0) return NULL;
+    if (strcmp(arg, "--target") == 0 || strcmp(arg, "--arch") == 0 ||
+        strcmp(arg, "--cc") == 0 || strcmp(arg, "-o") == 0) {
+      i += 2;
+      continue;
+    }
+    if (strcmp(arg, "--emit-c") == 0 || strcmp(arg, "--keep-c") == 0) { i++; continue; }
+    if (arg[0] == '-' && arg[1] != '\0') return NULL;
+    if (exe_path && strcmp(cg_normalize_path(arg), exe_path) == 0) { i++; continue; }
+    inputs = grealloc(inputs, sizeof(char *) * (size_t)(n + 1));
+    inputs[n++] = gstrdup(arg);
+    i++;
+  }
+  *ninputs_out = n;
+  return inputs;
+}
+
+static void cg_add_unit_path(const char *path) {
+  static int cap = 0;
+  if (unit_path_count >= cap) {
+    cap = cap ? cap * 2 : 16;
+    unit_paths = grealloc(unit_paths, sizeof(char *) * (size_t)cap);
+  }
+  unit_paths[unit_path_count++] = gstrdup(path);
+}
+
+static void build_unit_paths(void) {
+  int expected = raskell_parser_units_parsed();
+  int i;
+  int ok = 0;
+  UnitPathList list;
+  memset(&list, 0, sizeof(list));
+  if (expected <= 0) expected = 1;
+  unit_line_maps = gmalloc(sizeof(int *) * (size_t)expected);
+  unit_line_map_lens = gmalloc(sizeof(int) * (size_t)expected);
+  memset(unit_line_maps, 0, sizeof(int *) * (size_t)expected);
+  memset(unit_line_map_lens, 0, sizeof(int) * (size_t)expected);
+  {
+    int argc = 0;
+    char **argv = cg_read_cmdline(&argc);
+    if (argv && argc > 0) {
+      int ninputs = 0;
+      char *exe_path = cg_exe_path();
+      char **inputs = cg_extract_inputs(argv, argc, exe_path, &ninputs);
+      free(exe_path);
+      if (inputs) {
+        ok = 1;
+        for (i = 0; i < ninputs && ok; i++) ok = cg_load_module_recursive(inputs[i], &list);
+        if (ok && list.len + 1 != expected) ok = 0;
+        if (ok) {
+          for (i = 0; i < list.len && ok; i++) {
+            const char *actual = raskell_parser_unit_source(i + 1);
+            char *file_src;
+            char *stripped;
+            int map_len = 0;
+            int *map;
+            if (!actual) { ok = 0; break; }
+            file_src = cg_read_entire_file(list.paths[i]);
+            if (!file_src) { ok = 0; break; }
+            stripped = cg_strip_directive_lines(file_src);
+            if (strcmp(stripped, actual) != 0) { ok = 0; free(stripped); free(file_src); break; }
+            free(stripped);
+            map = cg_build_line_map(file_src, &map_len);
+            unit_line_maps[i + 1] = map;
+            unit_line_map_lens[i + 1] = map_len;
+            free(file_src);
+          }
+        }
+      }
+      for (i = 0; i < ninputs; i++) free(inputs[i]);
+      free(inputs);
+      for (i = 0; i < argc; i++) free(argv[i]);
+      free(argv);
+    }
+  }
+  cg_add_unit_path("<prelude>");
+  if (ok) {
+    for (i = 0; i < list.len; i++) cg_add_unit_path(list.paths[i]);
+    for (i = 0; i < list.len; i++) free(list.paths[i]);
+  } else {
+    for (i = 1; i < expected; i++) {
+      char buf[32];
+      snprintf(buf, sizeof(buf), "<unit %d>", i);
+      cg_add_unit_path(buf);
+    }
+  }
+  free(list.paths);
+}
+
+static const char *unit_path_for(int idx) {
+  if (idx >= 0 && idx < unit_path_count) return unit_paths[idx];
+  return "<unit ?>";
 }
 
 typedef struct {
@@ -355,6 +772,8 @@ struct GenFn {
   int *cap_boxed;
   int ncaps;
   char *body_text;
+  int line;
+  int unit;
 };
 
 typedef struct {
@@ -387,6 +806,7 @@ typedef struct {
   int current_fn;
   int is_main;
   char *fn_name;
+  int unit;
 } GenCtx;
 
 static void env_init(Env *env) { memset(env, 0, sizeof(*env)); }
@@ -421,6 +841,24 @@ static void gen_printf(GenCtx *ctx, const char *fmt, ...) {
   vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
   sb_puts(ctx->out, tmp);
+}
+
+static void gen_line_directive(GenCtx *ctx, int line) {
+  const char *path = unit_path_for(ctx->unit);
+  const char *p;
+  char num[24];
+  if (line <= 0) return;
+  line = remap_line(ctx->unit, line);
+  if (line <= 0) return;
+  snprintf(num, sizeof(num), "%d", line);
+  sb_puts(ctx->out, "#line ");
+  sb_puts(ctx->out, num);
+  sb_puts(ctx->out, " \"");
+  for (p = path; *p; p++) {
+    if (*p == '"' || *p == '\\') sb_putc(ctx->out, '\\');
+    sb_putc(ctx->out, *p);
+  }
+  sb_puts(ctx->out, "\"\n");
 }
 
 static char *new_temp_name(GenCtx *ctx, const char *prefix) {
@@ -807,6 +1245,7 @@ static Clause **normalize_function_clauses(Bind *b, int *count) {
     nc->pats = lam->pats;
     nc->npats = lam->npats;
     nc->body = lam->kids[0];
+    nc->line = lam->line;
     arr[0] = nc;
     *count = 1;
     return arr;
@@ -873,6 +1312,7 @@ static void generate_function_body(GenCtx *ctx, GenFn *fn_in) {
       int saved_env = ctx->env->len;
       char *okv = new_temp_name(ctx, "ok");
       int j;
+      gen_line_directive(ctx, c->line);
       gen_printf(ctx, "  {\n");
       gen_printf(ctx, "  int %s = 1;\n", okv);
       pattern_vars_declare(ctx, c->pats, c->npats);
@@ -930,6 +1370,8 @@ static void generate_one_function(int fn_id) {
   }
   compute_boxed_for_clauses(fn_ptr, &boxed);
   ctx.boxed = boxed;
+  ctx.unit = fn_ptr->unit;
+  gen_line_directive(&ctx, fn_ptr->line);
   sb_printf(&out, "static RsValue rs_fn_%d(RsValue *args, int nargs, RsClosure *closure) {\n  (void)nargs; (void)closure;\n", fn_id);
   generate_function_body(&ctx, fn_ptr);
   sb_puts(&out, "}\n");
@@ -937,7 +1379,7 @@ static void generate_one_function(int fn_id) {
   (void)loop_depth;
 }
 
-static int gen_closure_with_clauses(GenCtx *ctx, Clause **clauses, int nclauses, const char *name, const char *target) {
+static int gen_closure_with_clauses(GenCtx *ctx, Clause **clauses, int nclauses, const char *name, const char *target, int line) {
   NameList free_vars;
   char **cap_names = NULL;
   int *cap_boxed = NULL;
@@ -961,6 +1403,8 @@ static int gen_closure_with_clauses(GenCtx *ctx, Clause **clauses, int nclauses,
     }
   }
   fn_id = gen_new_fn(name, clauses, nclauses, arity, cap_names, cap_boxed, ncaps);
+  gen_fns[fn_id].line = line;
+  gen_fns[fn_id].unit = ctx->unit;
   {
     char *arr_name = new_temp_name(ctx, "caps");
     gen_printf(ctx, "RsValue *%s = NULL;\n", arr_name);
@@ -989,8 +1433,9 @@ static int gen_lambda_value(GenCtx *ctx, Node *lam, const char *target) {
   c->pats = lam->pats;
   c->npats = lam->npats;
   c->body = lam->kids[0];
+  c->line = lam->kids[0] ? lam->kids[0]->line : lam->line;
   arr[0] = c;
-  return gen_closure_with_clauses(ctx, arr, 1, "<lambda>", target);
+  return gen_closure_with_clauses(ctx, arr, 1, "<lambda>", target, lam->line);
 }
 
 typedef struct {
@@ -1045,6 +1490,7 @@ static void gen_let_binds(GenCtx *ctx, Bind **binds, int nbinds) {
     GroupedBind *g = &groups[i];
     g->boxed = g->is_func || names_contains(&ctx->boxed, g->name);
     g->cname = fresh_local_name(ctx, g->name);
+    gen_line_directive(ctx, g->nclauses > 0 && g->clauses[0] ? g->clauses[0]->line : 0);
     if (g->boxed) gen_printf(ctx, "RsCell *%s = rs_cell_new(rs_nil());\n", g->cname);
     else gen_printf(ctx, "RsValue %s = rs_nil();\n", g->cname);
     {
@@ -1059,10 +1505,11 @@ static void gen_let_binds(GenCtx *ctx, Bind **binds, int nbinds) {
   }
   for (i = 0; i < ngroups; i++) {
     GroupedBind *g = &groups[i];
+    gen_line_directive(ctx, g->nclauses > 0 && g->clauses[0] ? g->clauses[0]->line : 0);
     if (g->is_func) {
       char *tmp = new_temp_name(ctx, "fnval");
       gen_printf(ctx, "RsValue %s = rs_nil();\n", tmp);
-      gen_closure_with_clauses(ctx, g->clauses, g->nclauses, g->name, tmp);
+      gen_closure_with_clauses(ctx, g->clauses, g->nclauses, g->name, tmp, g->nclauses > 0 && g->clauses[0] ? g->clauses[0]->line : 0);
       if (g->boxed) gen_printf(ctx, "%s->value = %s;\n", g->cname, tmp);
       else gen_printf(ctx, "%s = %s;\n", g->cname, tmp);
     } else {
@@ -1188,6 +1635,7 @@ static void gen_case(GenCtx *ctx, Node *e, const char *target) {
     Clause *alt = e->alts[i];
     int saved_env = ctx->env->len;
     char *okv = new_temp_name(ctx, "ok");
+    gen_line_directive(ctx, alt->line);
     gen_printf(ctx, "{\n");
     gen_printf(ctx, "int %s = 1;\n", okv);
     pattern_vars_declare(ctx, alt->pats, alt->npats);
@@ -1697,8 +2145,10 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
       gen_printf(ctx, "RsValue %s = rs_nil();\n", cond);
       gen_expr(ctx, e->kids[0], cond);
       gen_printf(ctx, "if (rs_truthy(%s)) {\n", cond);
+      gen_line_directive(ctx, e->kids[1] ? e->kids[1]->line : e->line);
       gen_expr(ctx, e->kids[1], target);
       gen_printf(ctx, "} else {\n");
+      gen_line_directive(ctx, e->kids[2] ? e->kids[2]->line : e->line);
       gen_expr(ctx, e->kids[2], target);
       gen_printf(ctx, "}\n");
       return;
@@ -1771,6 +2221,7 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
       {
         char *body_tmp = new_temp_name(ctx, "body");
         gen_printf(ctx, "RsValue %s = rs_nil();\n", body_tmp);
+        gen_line_directive(ctx, e->kids[1] ? e->kids[1]->line : e->line);
         ctx->loop_depth++;
         gen_expr(ctx, e->kids[1], body_tmp);
         ctx->loop_depth--;
@@ -1796,6 +2247,7 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
       {
         char *body_tmp = new_temp_name(ctx, "body");
         gen_printf(ctx, "RsValue %s = rs_nil();\n", body_tmp);
+        gen_line_directive(ctx, e->kids[1] ? e->kids[1]->line : e->line);
         ctx->loop_depth++;
         gen_expr(ctx, e->kids[1], body_tmp);
         ctx->loop_depth--;
@@ -1920,15 +2372,17 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
       memset(hc, 0, sizeof(*hc));
       hp->name = gstrdup(e->text);
       bc->body = e->kids[0];
+      bc->line = e->kids[0] ? e->kids[0]->line : e->line;
       barr[0] = bc;
       hc->pats = gmalloc(sizeof(Pattern *));
       hc->pats[0] = hp;
       hc->npats = 1;
       hc->body = e->kids[1];
+      hc->line = e->kids[1] ? e->kids[1]->line : e->line;
       harr[0] = hc;
       gen_printf(ctx, "RsValue %s = rs_nil();\nRsValue %s = rs_nil();\n", body_tmp, handler_tmp);
-      gen_closure_with_clauses(ctx, barr, 1, "<try>", body_tmp);
-      gen_closure_with_clauses(ctx, harr, 1, "<catch>", handler_tmp);
+      gen_closure_with_clauses(ctx, barr, 1, "<try>", body_tmp, bc->line);
+      gen_closure_with_clauses(ctx, harr, 1, "<catch>", handler_tmp, hc->line);
       gen_printf(ctx, "%s = rs_try_impl(%s, %s);\n", target, body_tmp, handler_tmp);
       return;
     }
@@ -1960,8 +2414,9 @@ static void gen_expr(GenCtx *ctx, Node *e, const char *target) {
       Clause **arr = gmalloc(sizeof(Clause *));
       memset(c, 0, sizeof(*c));
       c->body = e->kids[0];
+      c->line = e->kids[0] ? e->kids[0]->line : e->line;
       arr[0] = c;
-      (void)gen_closure_with_clauses(ctx, arr, 1, "<lazy>", target);
+      (void)gen_closure_with_clauses(ctx, arr, 1, "<lazy>", target, e->line);
       return;
     }
     case EX_FORCE: {
@@ -2108,6 +2563,8 @@ static void gen_stmt_seq(GenCtx *ctx, Node **stmts, int n, const char *target) {
     int last = (i == n - 1);
     const char *dst = target;
     char *discard = NULL;
+    ctx->unit = e->unit;
+    gen_line_directive(ctx, e->line);
     if (!last) {
       discard = new_temp_name(ctx, "discard");
       gen_printf(ctx, "RsValue %s = rs_nil();\n", discard);
@@ -2210,6 +2667,7 @@ char *generate_c(Program *program) {
   char *result;
   size_t total;
   int main_id;
+  build_unit_paths();
   gen_fns = NULL; gen_fn_count = 0; gen_fn_cap = 0;
   gen_globals = NULL; gen_global_count = 0; gen_global_cap = 0;
   gen_funcs = NULL; gen_func_count = 0; gen_func_cap = 0;
@@ -2269,6 +2727,8 @@ char *generate_c(Program *program) {
       tmp.cap = g->cap;
       clauses = normalize_function_clauses(&tmp, &nclauses);
       g->fn_id = gen_new_fn(g->name, clauses, nclauses, nclauses ? clauses[0]->npats : 0, NULL, NULL, 0);
+      gen_fns[g->fn_id].line = nclauses > 0 && clauses[0] ? clauses[0]->line : 0;
+      gen_fns[g->fn_id].unit = g->unit;
       register_func(g->name, g->fn_id, 0);
     }
   }
@@ -2293,6 +2753,8 @@ char *generate_c(Program *program) {
           Node *assign = node_new(EX_ASSIGN);
           assign->text = gstrdup(decl->bind->name);
           add_kid(assign, decl->bind->clauses[0]->body);
+          assign->line = decl->bind->clauses[0]->line;
+          assign->unit = decl->unit;
           main_stmts = grealloc(main_stmts, sizeof(Node *) * (nmain + 1));
           main_stmts[nmain++] = assign;
         }
@@ -2302,9 +2764,12 @@ char *generate_c(Program *program) {
     main_clause = gmalloc(sizeof(Clause));
     memset(main_clause, 0, sizeof(*main_clause));
     main_clause->body = main_body;
+    main_clause->line = nmain > 0 && main_stmts[0] ? main_stmts[0]->line : 0;
     main_clauses = gmalloc(sizeof(Clause *));
     main_clauses[0] = main_clause;
     main_id = gen_new_fn("<main>", main_clauses, 1, 0, NULL, NULL, 0);
+    gen_fns[main_id].line = nmain > 0 && main_stmts[0] ? main_stmts[0]->line : 0;
+    gen_fns[main_id].unit = nmain > 0 && main_stmts[0] ? main_stmts[0]->unit : 0;
     generate_one_function(main_id);
   }
   sb_init(&user);
@@ -2317,6 +2782,7 @@ char *generate_c(Program *program) {
   {
     StrBuf tailbuf;
     sb_init(&tailbuf);
+    sb_puts(&tailbuf, "#line 1 \"<generated>\"\n");
     sb_puts(&tailbuf, "RsCodeFn rs_code_table[] = {");
     for (i = 0; i < gen_fn_count; i++) {
       if (i) sb_puts(&tailbuf, ", ");
