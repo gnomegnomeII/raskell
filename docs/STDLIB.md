@@ -320,6 +320,24 @@ truncates on the native engine; keys producing printable output are safe.
 - `dfDiffStat a b` - added/removed counts.
 - `dfSimilarity a b` - 0..1.
 
+## dyn - dynamic objects and classes
+
+Classes are tagged dicts (`__class => true`); `dyn.rhs` builds and inspects
+them at runtime. See the "Block Composition & Dynamic Ergonomics" section
+of LANGUAGE.md for the prelude-level composition helpers (`pipe`, `tap`,
+`juxt`, ...) that live alongside this package.
+
+- `is_class?(x)` - true if x is a class dict.
+- `is_object?(x)` - true if x is a class instance.
+- `class_name_of obj` - immediate class name (via `to_s`); throws otherwise.
+- `dyn_class name methods` - class from `[name, block]` pairs.
+- `dyn_class_extends name parent methods` - same, with superclass.
+- `with_methods d methods` - dict record plus block entries.
+- `class_methods cls` - own method/attr names, definition order.
+- `parent_class cls` - superclass or nil.
+- `class_ancestors cls` - ancestor names, nearest first.
+- `class_has_method? cls name` - own or inherited.
+
 ## datetime - dates and calendars
 
 Proleptic Gregorian; dates are `[y, m, d]`.
